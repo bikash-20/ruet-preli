@@ -1,15 +1,22 @@
-# Multi-stage build — final image contains the binary and nothing else.
-# Stack is TBD; this is the Go shape. Adjust once the stack is chosen.
+# Multi-stage build for the Night Watch service.
+#
+# The Go module lives in app/, so the build stage works inside that directory.
+# The runtime image is distroless: a static binary and nothing else, which
+# starts in well under a second and answers GET /health inside the grader's
+# 90-second readiness window.
 
 # ---- build ----
-FROM golang:1.23-alpine AS build
+#
+# The image's Go must be at least the version in app/go.mod, or the module
+# refuses to build. Keep the two in step when bumping either.
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 
-COPY go.mod go.sum* ./
+COPY app/go.mod app/go.sum ./
 RUN go mod download
 
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server ./app/...
+COPY app/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server .
 
 # ---- runtime ----
 FROM gcr.io/distroless/static-debian12:nonroot

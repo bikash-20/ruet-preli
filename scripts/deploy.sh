@@ -80,12 +80,13 @@ echo
 echo "==> Verifying $BASE_URL"
 
 # The edge routes to a ready instance only, but give the first request room.
-HEALTH_PATH="${HEALTH_PATH:-/healthz}"
+HEALTH_PATH="${HEALTH_PATH:-/health}"
 HEALTH_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "${BASE_URL}${HEALTH_PATH}" || echo 000)"
 echo "    GET ${HEALTH_PATH} -> $HEALTH_STATUS"
 if [[ "$HEALTH_STATUS" != "200" ]]; then
   echo "    WARNING: health check did not return 200. Recent logs: " >&2
   render logs "$SERVICE_ID" 2>/dev/null | tail -40 >&2 || true
+  exit 1
 fi
 
 echo

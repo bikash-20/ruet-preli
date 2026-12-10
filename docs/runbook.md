@@ -12,7 +12,7 @@ the window opens.
 URL=https://<service>.onrender.com
 
 # 1. the public URL answers
-curl -sS -o /dev/null -w '%{http_code}\n' "$URL/healthz"
+curl -sS -o /dev/null -w '%{http_code}\n' "$URL/health"
 
 # 2. the practice set passes against the live URL
 BASE_URL="$URL" bash scripts/run_practice.sh
@@ -21,9 +21,12 @@ BASE_URL="$URL" bash scripts/run_practice.sh
 bash scripts/loadtest.sh "$URL"
 ```
 
-Then confirm the service will not sleep: in the Render dashboard, the instance count
-must be ≥ 1 and the plan must not be free tier. Free-tier web services spin down
-after inactivity, which is exactly when a hidden test would fail.
+Then confirm the service is healthy and warm: in the Render dashboard the
+instance count must be ≥ 1 and the health check must be green. The free plan is
+sufficient — PS §5 promises the grader waits up to 90 seconds for `/health`
+before the first night, "so cold starts on free hosting are fine". Keep the
+service warm during the evaluation window by having the health check probe it
+regularly, which Render does on its own.
 
 ## Post-grader diagnosis
 
@@ -47,11 +50,11 @@ render logs <SERVICE_ID> --output text | tail -200
 |---|---|---|
 | 502 / connection refused | Container not running, or restarting on OOM | Check `render logs`; confirm the process starts; check the instance's memory limit |
 | First request slow, subsequent ones fast | Cold start after deploy | Keep the instance warm before the window; minimise the base image |
-| Service asleep after a quiet period | Free-tier auto-sleep | Move to a paid plan with `numInstances: 1` |
-| Intermittent timeouts | Postgres connection pool exhausted | Size the pool under Render's per-instance connection cap |
+| Service asleep after a quiet period | Free-tier auto-sleep | The 90 s readiness window covers it; keep the health check green so the instance stays warm |
+| Intermittent timeouts | A request holding the session lock too long | Check `render logs` for `duration_ms`; the per-night lock is the only serialisation point |
 | 500s only on specific payloads | Unhandled validation branch | Reproduce against the local instance |
 | Wrong field names in responses | Schema drift | Compare byte-for-byte against `specs/endpoints.md` |
-| Database gone after a month | Free Postgres expiry | Move to a paid database plan |
+| Service gone after a month | Free-tier retirement | There is no database to expire; redeploy the service |
 | Health check never goes green | Service binding the wrong port | Bind the injected `PORT`, not a hardcoded value |
 
 ## Deploying
@@ -83,15 +86,22 @@ or via the CLI:
 
 ```bash
 render services create \
-  --name ruet-preli-api \
+  --name night-watch \
   --type web_service \
   --runtime docker \
-  --plan starter \
+  --plan free \
   --region singapore \
   --num-instances 1 \
-  --health-check-path /healthz \
+  --health-check-path /health \
+  --repo https://github.com/bikash-20/ruet-preli \
+  --branch main \
+  --root-directory . \
   --auto-deploy=false
 ```
+
+The CLI's `services create` cannot set `dockerfilePath`, so a service created
+that way must have its Dockerfile path set in the dashboard (or be created from
+the blueprint, which can). The blueprint is the source of truth.
 
 Then record the resulting public URL in `infra/public-url.txt` (one line, no trailing
 slash).

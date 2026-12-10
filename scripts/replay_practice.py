@@ -53,6 +53,21 @@ def canon(obj):
     return obj
 
 
+def strip_unscored(obj):
+    """Drop `explanation` from a response body.
+
+    PS §8.2: the explanation "is not scored". The expected bodies in the
+    practice file carry a free-text sentence whose fact ordering is not
+    specified, so comparing it would fail for reasons the grader does not
+    care about. Everything else in the body is compared exactly.
+    """
+    if isinstance(obj, dict):
+        return {k: strip_unscored(v) for k, v in obj.items() if k != "explanation"}
+    if isinstance(obj, list):
+        return [strip_unscored(v) for v in obj]
+    return obj
+
+
 def main():
     base = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_URL", "")).rstrip("/")
     if not base:
@@ -101,7 +116,7 @@ def main():
                 print(f"FAIL {label}: response body is not JSON: {got_body.strip()[:300]}")
                 failed += 1
                 continue
-            if canon(got_json_obj) != canon(expect_body):
+            if canon(strip_unscored(got_json_obj)) != canon(strip_unscored(expect_body)):
                 print(f"FAIL {label}: body mismatch")
                 print(f"     got:  {json.dumps(got_json_obj, sort_keys=True)[:600]}")
                 print(f"     want: {json.dumps(expect_body, sort_keys=True)[:600]}")

@@ -168,10 +168,16 @@ extra field, a different error envelope — is a failure.
 
 ## Deployment
 
-Target: **Render**, as a Docker web service on a paid instance so it stays warm
-for the whole window. The health check path is `/health`. The Render CLI drives
-creation and deployment; `scripts/deploy.sh` runs the sequence and gates on the
-practice replay against the live URL as a post-deploy step.
+Target: **Render**, as a Docker web service on the free plan. The spec settles
+the question: PS §5 says the grader "waits up to 90 seconds for this before our
+first night, so cold starts on free hosting are fine", and PS §12 makes it
+enforced — `/health` must answer within 90 s of the grader's first call. A Go
+static binary in a distroless image starts in well under a second, so a
+wake-from-sleep fits comfortably inside that window. The health check path is
+`/health`; Render's probes keep the instance warm during the evaluation
+window. The Render CLI drives creation and deployment; `scripts/deploy.sh` runs
+the sequence and gates on the practice replay against the live URL as a
+post-deploy step.
 
 ```
 bash scripts/deploy.sh

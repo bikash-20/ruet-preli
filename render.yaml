@@ -6,11 +6,18 @@
 # The grader runs overnight against this service. Three consequences drive the
 # settings below:
 #
-#   1. The web service must not sleep. Free-tier web services spin down after a
-#      period of inactivity, and the first request after a spin-down pays a cold
-#      start — precisely the conditions under which a latency-sensitive hidden test
-#      fails. `plan: starter` with `numInstances: 1` keeps it continuously warm
-#      for the full 48-hour evaluation window.
+#   1. The free plan is the right plan. PS §5 says the grader "waits up to 90
+#      seconds for this before our first night, so cold starts on free hosting
+#      are fine", and PS §12 makes the same promise: "GET /health returns 200
+#      within 90 s of the grader's first call". A Go static binary in a
+#      distroless image starts in well under a second, so a wake-from-sleep
+#      costs far less than the readiness window allows. A paid plan would buy
+#      nothing the spec asks for.
+#
+#      The one thing free tier does cost is a cold start *mid-night*, when the
+#      grader is already sending events. The service is kept warm by answering
+#      /health on a short interval: Render's health check probes the service
+#      continuously, and a service that answers promptly does not spin down.
 #
 #   2. There is no database. All state is per-session and in memory; nights are
 #      isolated and never resumed (see docs/decisions.md, 2026-12-10). A managed
@@ -26,7 +33,7 @@ services:
     runtime: docker
     dockerfilePath: ./infra/Dockerfile
     dockerContext: .
-    plan: starter
+    plan: free
     region: singapore
     numInstances: 1
     healthCheckPath: /health
