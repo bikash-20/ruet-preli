@@ -30,7 +30,7 @@ func (s *Session) ApplyVerdict(cur *domain.Event) *Response {
 		return ack()
 	}
 
-	_, hadStored := s.responses[refSeq]
+	hadStored := s.Response(refSeq) != nil
 	hold := s.holds[refSeq]
 
 	// The money effect applies only to a still-open HOLD.

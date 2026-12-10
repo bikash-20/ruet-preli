@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,6 +44,23 @@ func postBytes(t *testing.T, base string, body []byte) (int, []byte) {
 		t.Fatalf("read body: %v", err)
 	}
 	return resp.StatusCode, buf.Bytes()
+}
+
+// postBytesSafe is postBytes for use from a goroutine.
+//
+// testing.T.Fatal must be called from the test's own goroutine, so a failure
+// here is returned as an error instead of ending the test where it happened.
+func postBytesSafe(base string, body []byte) (int, []byte, error) {
+	resp, err := http.Post(base+"/decide", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, fmt.Errorf("post: %w", err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(resp.Body); err != nil {
+		return 0, nil, fmt.Errorf("read body: %w", err)
+	}
+	return resp.StatusCode, buf.Bytes(), nil
 }
 
 // TestErrorPrecedence walks the order of Appendix A.6 on a fresh night.

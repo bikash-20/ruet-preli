@@ -9,6 +9,7 @@ package session
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nightwatch/domain"
@@ -69,7 +70,10 @@ type Session struct {
 
 	id     string
 	cfg    Config
-	opened bool
+	// opened is read on the HTTP fast path, before the session lock is
+	// taken, and written once by Init under that lock. An atomic keeps the
+	// read and the write ordered without a second mutex.
+	opened atomic.Bool
 
 	// accounts holds every A- account with its live available balance.
 	accounts map[string]int64
@@ -86,7 +90,14 @@ type Session struct {
 	history []*domain.Event
 
 	// responses maps a seq to the response we gave it.
-	responses map[int64]*StoredResponse
+	//
+	// It has its own RWMutex because the HTTP layer reads it on a fast path
+	// that runs before the session lock is taken: a duplicate delivery should
+	// not have to wait for the night to finish whatever it is doing. Reads
+	// there are concurrent with the write that stores a new response, so the
+	// map cannot be guarded by the session mutex alone.
+	responsesMu sync.RWMutex
+	responses   map[int64]*StoredResponse
 
 	// holds maps a seq to its open hold.
 	holds map[int64]*Hold
@@ -140,7 +151,9 @@ func (s *Session) Unlock() { s.mu.Unlock() }
 func (s *Session) Config() Config { return s.cfg }
 
 // Opened reports whether SESSION_START has been seen.
-func (s *Session) Opened() bool { return s.opened }
+//
+// Safe to call without the session lock.
+func (s *Session) Opened() bool { return s.opened.Load() }
 
 // Rules returns the live ruleset.
 func (s *Session) Rules() *domain.Ruleset { return s.rules }
@@ -184,10 +197,22 @@ func (s *Session) NextSeq() int64 { return s.nextSeq }
 func (s *Session) HighestSeq() int64 { return s.highestSeq }
 
 // Response returns the stored response for a seq.
-func (s *Session) Response(seq int64) *StoredResponse { return s.responses[seq] }
+//
+// Safe to call without the session lock: the response map has its own lock.
+func (s *Session) Response(seq int64) *StoredResponse {
+	s.responsesMu.RLock()
+	defer s.responsesMu.RUnlock()
+	return s.responses[seq]
+}
 
 // StoreResponse records the response for a seq.
-func (s *Session) StoreResponse(seq int64, r *StoredResponse) { s.responses[seq] = r }
+//
+// Safe to call without the session lock: the response map has its own lock.
+func (s *Session) StoreResponse(seq int64, r *StoredResponse) {
+	s.responsesMu.Lock()
+	defer s.responsesMu.Unlock()
+	s.responses[seq] = r
+}
 
 // Hold returns the open hold for a seq, if any.
 func (s *Session) Hold(seq int64) *Hold { return s.holds[seq] }
@@ -195,7 +220,7 @@ func (s *Session) Hold(seq int64) *Hold { return s.holds[seq] }
 // Init opens the session with its configuration and starting balances.
 func (s *Session) Init(cfg Config, accounts []Account, rules *domain.Ruleset) {
 	s.cfg = cfg
-	s.opened = true
+	s.opened.Store(true)
 	s.rules = rules
 	s.gapTimeout = time.Duration(cfg.GapTimeoutMS) * time.Millisecond
 	if s.gapTimeout <= 0 {
