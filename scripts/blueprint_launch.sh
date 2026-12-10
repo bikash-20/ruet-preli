@@ -78,19 +78,52 @@ echo "    blueprint $BLUEPRINT_ID"
 
 echo
 echo "==> Approving the planned sync"
-render ea blueprints approve "$BLUEPRINT_ID" --output json
+# Approval targets the Blueprint's newest saved sync. If the plan found no
+# infrastructure changes there is nothing to approve and Render answers 409
+# ("its latest sync is in state success; expected created"). That is a
+# no-op, not a failure: the service is already in the intended state.
+if ! APPROVE_OUT="$(render ea blueprints approve "$BLUEPRINT_ID" --output json 2>&1)"; then
+  if printf '%s' "$APPROVE_OUT" | grep -q 'cannot be approved'; then
+    echo "    nothing to approve: the last sync already applied"
+  else
+    printf '%s\n' "$APPROVE_OUT" >&2
+    echo "FAIL: could not approve the planned sync" >&2
+    exit 1
+  fi
+else
+  printf '%s\n' "$APPROVE_OUT"
+fi
 
 echo
 echo "==> Resolving the service"
-SERVICE_ID="$(render services --output json 2>/dev/null \
+# `render services --output json` returns a list of {"service": {...}} wrappers.
+# The Blueprint suffixes the service name (e.g. night-watch-oj1s), so match on
+# the prefix.
+SERVICE_JSON="$(render services --output json 2>/dev/null \
   | python3 -c "
 import json,sys
 data = json.load(sys.stdin)
-items = data if isinstance(data, list) else data.get('services', data.get('data', []))
-for s in items:
-    if s.get('name') == '$SERVICE_NAME':
-        print(s.get('id') or s.get('serviceID') or '')
+items = data if isinstance(data, list) else list(data.values())[0]
+for w in items:
+    s = w.get('service', w)
+    if (s.get('name') or '').split('-oj1s')[0] == '$SERVICE_NAME' or (s.get('name') or '') == '$SERVICE_NAME':
+        print(json.dumps({'id': s.get('id'), 'url': (s.get('serviceDetails') or {}).get('url')}))
         break
+")"
+
+SERVICE_ID="$(printf '%s' "$SERVICE_JSON" | python3 -c "
+import json,sys
+try:
+    print(json.load(sys.stdin).get('id') or '')
+except Exception:
+    print('')
+")"
+BASE_URL="$(printf '%s' "$SERVICE_JSON" | python3 -c "
+import json,sys
+try:
+    print((json.load(sys.stdin).get('url') or '').rstrip('/'))
+except Exception:
+    print('')
 ")"
 
 if [[ -z "$SERVICE_ID" ]]; then
@@ -98,14 +131,6 @@ if [[ -z "$SERVICE_ID" ]]; then
   exit 1
 fi
 echo "    $SERVICE_ID"
-
-BASE_URL="$(render services "$SERVICE_ID" --output json 2>/dev/null \
-  | python3 -c "
-import json,sys
-data = json.load(sys.stdin)
-svc = data.get('service', data) if isinstance(data, dict) else data
-print((svc.get('serviceDetails') or {}).get('url') or svc.get('url') or '')
-")"
 
 if [[ -z "$BASE_URL" ]]; then
   echo "FAIL: could not resolve the public URL of '$SERVICE_ID'" >&2

@@ -4,9 +4,18 @@ A real-time fraud-detection rule engine for a bank that thinks in "nights". It
 exposes two HTTP endpoints, decides on banking events as they arrive, and is
 graded by an automated harness that runs against a live public URL.
 
-> **Status:** specification captured, plan written, implementation starting. The
-> contract is transcribed in [`specs/spec.md`](specs/spec.md); the delivery plan is
-> in [`plan.md`](plan.md).
+> **Status:** deployed and verified.
+>
+> | | |
+> |---|---|
+> | **Live URL** | <https://night-watch-oj1s.onrender.com> |
+> | **Health** | `GET /health` → `{"status":"ok"}` |
+> | **Practice set** | 7 / 7 deliveries match, replayed against the live URL |
+> | **Load** | 310 concurrent `/decide` requests: 310 × HTTP 200, p99 0.67 s, max 1.11 s (contract: 8 s) |
+> | **Hosting** | Render free plan, Docker, `singapore` |
+>
+> The contract is transcribed in [`specs/spec.md`](specs/spec.md); the delivery
+> plan is in [`plan.md`](plan.md).
 
 ## What the system actually is
 
@@ -153,18 +162,20 @@ The full rationale, including the rejected alternatives, is in
 
 ```bash
 # Replay the shipped practice night against a local instance
-python3 scripts/replay_practice.py http://127.0.0.1:8080
+bash scripts/run_practice.sh
 
 # Replay it against the deployed URL
-python3 scripts/replay_practice.py https://<service>.onrender.com
+python3 scripts/replay_practice.py https://night-watch-oj1s.onrender.com
 
-# Latency distribution under concurrency
-bash scripts/loadtest.sh https://<service>.onrender.com
+# Latency distribution of /decide under concurrency
+python3 scripts/decide_loadtest.py https://night-watch-oj1s.onrender.com
 ```
 
 The replay compares status codes and response bodies, order-insensitively for JSON
 objects and order-sensitively for arrays. Anything else — a reordered key, an
-extra field, a different error envelope — is a failure.
+extra field, a different error envelope — is a failure. The `explanation` string
+is excluded from the comparison, because PS §8.2 says it is not scored and its
+fact ordering is unspecified.
 
 ## Deployment
 
@@ -183,8 +194,11 @@ post-deploy step.
 bash scripts/deploy.sh
 ```
 
-The public URL is recorded in `infra/public-url.txt`. No secrets are baked into
-the image, and there is no database credential to manage.
+The service was created from the blueprint in `render.yaml` via
+`render ea blueprints create` and `render ea blueprints approve`; the whole
+sequence is scripted in `scripts/blueprint_launch.sh`. The public URL is
+recorded in `infra/public-url.txt`. No secrets are baked into the image, and
+there is no database credential to manage.
 
 ## Operational notes
 

@@ -9,7 +9,7 @@ Run this on the evening of the grading, before 10 PM. All three must be green be
 the window opens.
 
 ```bash
-URL=https://<service>.onrender.com
+URL=https://night-watch-oj1s.onrender.com
 
 # 1. the public URL answers
 curl -sS -o /dev/null -w '%{http_code}\n' "$URL/health"
@@ -18,7 +18,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' "$URL/health"
 BASE_URL="$URL" bash scripts/run_practice.sh
 
 # 3. latency is within the spec's limit under concurrency
-bash scripts/loadtest.sh "$URL"
+python3 scripts/decide_loadtest.py "$URL" --bursts 10 --events 30
 ```
 
 Then confirm the service is healthy and warm: in the Render dashboard the
@@ -27,6 +27,14 @@ sufficient — PS §5 promises the grader waits up to 90 seconds for `/health`
 before the first night, "so cold starts on free hosting are fine". Keep the
 service warm during the evaluation window by having the health check probe it
 regularly, which Render does on its own.
+
+The deployed service is `night-watch-oj1s` in the `singapore` region, on the
+free plan, built from `infra/Dockerfile` via the blueprint in `render.yaml`.
+The public URL is recorded in `infra/public-url.txt`.
+
+Measured on 2026-12-10 against the live URL: 310 concurrent `/decide` requests
+across 10 simultaneous nights returned 310 × HTTP 200, with p50 0.14 s, p95
+0.25 s, p99 0.67 s and a maximum of 1.11 s — against the 8-second contract.
 
 ## Post-grader diagnosis
 
@@ -41,7 +49,7 @@ Render's log viewer is the primary artefact. Every request logs
 Pull logs from the CLI:
 
 ```bash
-render logs <SERVICE_ID> --output text | tail -200
+render logs --resources srv-dcda518m7kps73b19l00 --limit 200
 ```
 
 ## Common problems
@@ -64,7 +72,7 @@ render logs <SERVICE_ID> --output text | tail -200
 bash scripts/deploy.sh
 
 # or set it explicitly
-SERVICE_ID=srv-xxx bash scripts/deploy.sh
+SERVICE_ID=srv-dcda518m7kps73b19l00 bash scripts/deploy.sh
 ```
 
 This triggers a Render deploy, waits for it to complete (streaming build logs), then
@@ -76,34 +84,32 @@ where the edge has no ready instance.
 
 ## Creating the service (one-time)
 
-Either via the blueprint:
+The service was created from the blueprint in `render.yaml`. Blueprint
+operations are a public alpha exposed as `render ea blueprints` (Render CLI
+v2.35.0+); `render blueprints validate` is the local, read-only check.
 
 ```bash
-render blueprint launch
-```
-
-or via the CLI:
-
-```bash
-render services create \
-  --name night-watch \
-  --type web_service \
-  --runtime docker \
-  --plan free \
-  --region singapore \
-  --num-instances 1 \
-  --health-check-path /health \
+# create the Blueprint and plan its first sync
+render ea blueprints create \
   --repo https://github.com/bikash-20/ruet-preli \
   --branch main \
-  --root-directory . \
-  --auto-deploy=false
+  --path render.yaml \
+  --name night-watch \
+  --auto-sync=false \
+  --output json
+
+# apply the newest planned sync
+render ea blueprints approve exs-dcda4vmtlv9c73b5rlh0 --output json
 ```
 
-The CLI's `services create` cannot set `dockerfilePath`, so a service created
-that way must have its Dockerfile path set in the dashboard (or be created from
-the blueprint, which can). The blueprint is the source of truth.
+`scripts/blueprint_launch.sh` runs exactly this sequence, waits for `/health`,
+records the public URL and replays the practice set against the live URL.
 
-Then record the resulting public URL in `infra/public-url.txt` (one line, no trailing
+The CLI's `services create` cannot set `dockerfilePath`, so a service created
+that way must have its Dockerfile path set in the dashboard. The blueprint is
+the source of truth and can set it.
+
+The public URL is recorded in `infra/public-url.txt` (one line, no trailing
 slash).
 
 ## Rollback
