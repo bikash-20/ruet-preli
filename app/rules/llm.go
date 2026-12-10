@@ -282,8 +282,14 @@ func (l *llmChain) callOpenAICompat(ctx context.Context, p ProviderConfig, userP
 		},
 	}
 	if isFreeOpenRouter(p) {
+		// Nemotron supports effort:"none"; other free reasoning endpoints
+		// require minimal reasoning (effort:"low") and reject effort:"none".
+		effort := "low"
+		if strings.Contains(p.Model, "nemotron") {
+			effort = "none"
+		}
 		payload["reasoning"] = map[string]any{
-			"effort":  "none",
+			"effort":  effort,
 			"exclude": true,
 		}
 	}
