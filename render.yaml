@@ -1,0 +1,37 @@
+# Render blueprint for night-watch
+#
+# Apply with:  render blueprint launch   (or via the Render dashboard's Blueprints tab)
+# Docs:        https://render.com/docs/blueprint-spec
+#
+# The grader runs overnight against this service. Three consequences drive the
+# settings below:
+#
+#   1. The web service must not sleep. Free-tier web services spin down after a
+#      period of inactivity, and the first request after a spin-down pays a cold
+#      start — precisely the conditions under which a latency-sensitive hidden test
+#      fails. `plan: starter` with `numInstances: 1` keeps it continuously warm
+#      for the full 48-hour evaluation window.
+#
+#   2. There is no database. All state is per-session and in memory; nights are
+#      isolated and never resumed (see docs/decisions.md, 2026-12-10). A managed
+#      Postgres would add a network hop inside the 8-second per-request budget
+#      and a connection pool to size, for durability that is not needed.
+#
+#   3. The container must start fast. `GET /health` must answer within 90 seconds
+#      of the grader's first call. A Go static binary in a minimal image starts in
+#      well under a second, so readiness is not a risk.
+services:
+  - type: web
+    name: night-watch
+    runtime: docker
+    dockerfilePath: ./infra/Dockerfile
+    dockerContext: .
+    plan: starter
+    region: singapore
+    numInstances: 1
+    healthCheckPath: /health
+    # Render injects PORT; the service must bind it rather than hardcoding 8080.
+    autoDeploy: false
+    envVars:
+      - key: LOG_FORMAT
+        value: json

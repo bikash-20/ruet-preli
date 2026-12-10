@@ -1,0 +1,17 @@
+# Ignore
+.env
+.env.*
+*.log
+.DS_Store
+__pycache__/
+node_modules/
+*.pyc
+bin/
+
+# Go
+/app/nightwatch
+/app/bin/
+/app/vendor/
+
+# Render
+.render/
