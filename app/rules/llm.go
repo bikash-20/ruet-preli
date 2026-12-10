@@ -108,117 +108,25 @@ func normalizeProvider(p ProviderConfig) ProviderConfig {
 
 func (l *llmChain) systemPrompt() string {
 	l.promptOnce.Do(func() {
-		var b strings.Builder
-		b.WriteString(`You are the Night Watch Rule Compiler for Byte City Bank.
-Translate ONE natural-English fraud rule into a SINGLE strict JSON object matching this exact schema:
-{
-  "when": <condition>,
-  "then": {
-    "decision": "APPROVE" | "HOLD" | "DECLINE",
-    "reason": "ACCOUNT_TAKEOVER" | "MULE_ACTIVITY" | "SOCIAL_ENGINEERING_SCAM" | "CARD_TESTING" | "DORMANT_REACTIVATION" | "NONE",
-    "freeze": true | false
-  },
-  "stop": true | false
-}
+		// Compact (~750-token) schema + exhaustive keyword table for fast TTFT
+		// on free OpenRouter models and low-credit paid fallbacks.
+		l.sysPrompt = `Compile ONE Byte City Bank English fraud rule into ONLY a single raw JSON object (no markdown, no prose):
+{"when":<cond>,"then":{"decision":"APPROVE|HOLD|DECLINE","reason":"ACCOUNT_TAKEOVER|MULE_ACTIVITY|SOCIAL_ENGINEERING_SCAM|CARD_TESTING|DORMANT_REACTIVATION|NONE","freeze":bool},"stop":bool}
 
-Condition grammar (at most 5 levels of nesting):
-- Leaf: {"fact": "<keyword>", "op": "<operator>", "value": <json_value>}
-- Conjunction: {"all": [<cond>, ...]}   (empty all: {"all": []} is always true)
-- Disjunction: {"any": [<cond>, ...]}   (empty any: {"any": []} is always false)
-- Negation: {"not": <cond>}
+cond: {"fact":"<kw>","op":"<op>","value":<val>} | {"all":[<cond>...]} | {"any":[<cond>...]} | {"not":<cond>}
+ops: eq,neq,gt,gte,lt,lte,in,not_in,contains_any,is_missing (is_missing value=null; in/not_in/contains_any value=array; gt/gte/lt/lte value=int).
+Strict types: keep literal type if explicitly typed ("the number 1"->1, "the string \"7000\""->"7000").
+Unknown concepts/windows not in table -> fact="unknown.<slug>".
+freeze=true ONLY if "freeze the account" AND decision=="DECLINE". stop=true if "don't check any further rules", false if "keep checking the rest".
 
-Operators (10 exact operators):
-- eq, neq: exact equality/inequality (strict JSON type, case-sensitive strings, no trimming)
-- gt, gte, lt, lte: integer comparisons (value MUST be an integer)
-  - "X or more", "at least X" -> gte X
-  - "X or less", "no more than X", "at most X" -> lte X
-  - "more than X" -> gt X
-  - "less than X" -> lt X
-- in, not_in: value MUST be a JSON array (even for 1-element lists like "is none of these: \"BD\"" -> not_in ["BD"]; "is not equal to" is ALWAYS neq)
-- contains_any: value MUST be a JSON array of strings (case-insensitive substring match)
-- is_missing: value is null (fact is missing or null)
+event.type enum: LOGIN,DEVICE_CHANGE,SIM_SWAP,PASSWORD_RESET,BENEFICIARY_ADD,TRANSFER,MFS_CASHOUT,CARD_TXN,BILL_PAY,SALARY_CREDIT,REMITTANCE_IN,ANALYST_VERDICT
+event fields: event.type,event.amount,event.account_id,event.customer.id,event.customer.segment(STUDENT|SALARIED|BUSINESS|ELDERLY|EXPAT_FAMILY|GENERAL),event.customer.age_band(18-25|26-35|36-45|46-59|60+),event.customer.account_age_days,event.customer.last_active_days,event.customer.avg_monthly_out,event.customer.home_geo,event.geo,event.device_id,event.rail(NPSB|BEFTN|RTGS|INTERNAL),event.memo,event.counterparty.account_id,event.counterparty.bank,event.counterparty.name,event.counterparty.first_seen,event.agent_id,event.card_id,event.merchant.id,event.merchant.category,event.merchant.country,event.entry_mode(ONLINE|POS),event.biller_category,event.source,event.source_country,event.success,event.old_device_id,event.new_device_id,event.method,event.beneficiary.account_id,event.beneficiary.bank,event.beneficiary.name,event.ref_seq,event.verdict(FRAUD|LEGIT)
+built-ins: account.balance,txn.hour(Dhaka 0-23),txn.geo_is_home(bool),txn.amount_pct_of_monthly_avg(int),counterparty.is_new(bool,never paid before),counterparty.first_seen_days,counterparty.confirmed_fraud(bool),counterparty.mins_since_beneficiary_add
+features(ONLY these 49):
+f.agents_90m(distinct agent_id,MFS_CASHOUT,inc),f.bills_20m(BILL_PAY cnt),f.card_cnt_5m,f.card_count_10m,f.card_txn_15m,f.card_30m(CARD_TXN cnt),f.card_max_30m,f.card_max_120m(inc),f.small_card_10m(CARD_TXN<=100),f.cashouts_10m(acct),f.cash_count_60m(cust),f.cash_max_45m,f.cp_senders_30m(inc),f.senders_15m(inc),f.senders_to_cp_60m(inc),f.payers_60m(excl),f.cust_amt_60m(TRANSFER/LOGIN sum),f.dev_big_60m(>=10000),f.dev_fail_30m,f.dev_people_60m,f.devices_60m,f.failed_25m,f.failed_logins_20m,f.failed_logins_30m,f.failed_logins_45m,f.failed_logins_60m,f.last_memo,f.last_out_memo,f.last_reset_method,f.new_device,f.mins_since_device_change,f.mins_since_fail,f.mins_since_login,f.mins_since_out,f.mins_since_reset,f.mins_since_sim_swap,f.out_count_10m,f.out_count_15m,f.out_count_20m,f.out_count_25m,f.out_count_30m,f.out_cnt_60m,f.out_new_sum_90m,f.out_sum_15m,f.out_sum_30m,f.out_sum_30m_inc(inc),f.out_sum_60m,f.out_sum_90m,f.tr_max_60m
 
-CRITICAL RULES:
-1. STRICT TYPES: Booleans are true/false, numbers are raw integers (may exceed 32-bit), strings preserve exact case/spacing/Unicode/Bangla.
-   If the text names a mismatched type (e.g. "equals the number 1" on a boolean fact, or "equals the string \"7000\"" on an integer fact), output that EXACT literal type (1 or "7000")!
-2. UNKNOWN CONCEPTS: If the rule mentions a concept or time window NOT in the keyword table below (e.g. "risk score" or a 12-minute window), DO NOT invent a valid feature name or approximate window. Use "unknown.<short_slug>" as the fact name so it evaluates as missing.
-3. FREEZE: true ONLY if the text says "freeze the account" AND decision is "DECLINE"; otherwise false.
-4. STOP: "don't check any further rules" -> true; "keep checking the rest" -> false.
-5. Output ONLY valid JSON, no markdown fences, no commentary.
-
-=== EXHAUSTIVE KEYWORD TABLE ===
-
-Event types (values for event.type):
-LOGIN, DEVICE_CHANGE, SIM_SWAP, PASSWORD_RESET, BENEFICIARY_ADD, TRANSFER, MFS_CASHOUT, CARD_TXN, BILL_PAY, SALARY_CREDIT, REMITTANCE_IN, ANALYST_VERDICT
-
-Event fields (event.<path>):
-- event.type (string)
-- event.amount (integer, whole Taka)
-- event.account_id (string, A-...)
-- event.customer.id (string, C-...)
-- event.customer.segment (enum: STUDENT, SALARIED, BUSINESS, ELDERLY, EXPAT_FAMILY, GENERAL)
-- event.customer.age_band (enum: "18-25", "26-35", "36-45", "46-59", "60+")
-- event.customer.account_age_days (integer)
-- event.customer.last_active_days (integer)
-- event.customer.avg_monthly_out (integer)
-- event.customer.home_geo (string)
-- event.geo (string)
-- event.device_id (string)
-- event.rail (enum: NPSB, BEFTN, RTGS, INTERNAL)
-- event.memo (string)
-- event.counterparty.account_id (string)
-- event.counterparty.bank (string)
-- event.counterparty.name (string)
-- event.counterparty.first_seen (YYYY-MM-DD or null)
-- event.agent_id (string)
-- event.card_id (string)
-- event.merchant.id (string)
-- event.merchant.category (string)
-- event.merchant.country (string)
-- event.entry_mode (enum: ONLINE, POS)
-- event.biller_category (string)
-- event.source (string)
-- event.source_country (string)
-- event.success (boolean)
-- event.old_device_id (string)
-- event.new_device_id (string)
-- event.method (string, e.g. SMS_OTP, CALL_CENTER)
-- event.beneficiary.account_id (string)
-- event.beneficiary.bank (string)
-- event.beneficiary.name (string)
-- event.ref_seq (integer)
-- event.verdict (enum: FRAUD, LEGIT)
-
-Built-in facts:
-- account.balance (integer): available spendable balance before this event
-- txn.hour (integer, 0-23): hour in Dhaka time
-- txn.geo_is_home (boolean): event.geo == customer.home_geo
-- txn.amount_pct_of_monthly_avg (integer): floor(amount*100 / max(1, avg_monthly_out))
-- counterparty.is_new (boolean): transfer to payee customer has never paid before (first_seen is null)
-- counterparty.first_seen_days (integer): calendar days in Dhaka since first_seen
-- counterparty.confirmed_fraud (boolean): analysts confirmed payee as fraudster
-- counterparty.mins_since_beneficiary_add (integer): full minutes since customer last added this payee as beneficiary
-
-Historical features (f.<name> — ONLY these 49 exist):
-`)
-		for _, spec := range domain.AllFeatureSpecs() {
-			b.WriteString("- ")
-			b.WriteString(spec.Name)
-			b.WriteString(": ")
-			b.WriteString(spec.Description)
-			b.WriteByte('\n')
-		}
-		b.WriteString(`
-=== WORKED EXAMPLES ===
-Input: "If the customer's SIM was swapped 60 minutes ago or less, and it's a transfer to a payee they have never paid before, and on top of both of those either the amount is 50000 Taka or more or the account has already sent 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 10 minutes before this one, then decline it as an account takeover, freeze the account, and don't check any further rules."
-Output:
-{"when":{"all":[{"fact":"f.mins_since_sim_swap","op":"lte","value":60},{"fact":"counterparty.is_new","op":"eq","value":true},{"any":[{"fact":"event.amount","op":"gte","value":50000},{"fact":"f.out_count_10m","op":"gte","value":1}]}]},"then":{"decision":"DECLINE","reason":"ACCOUNT_TAKEOVER","freeze":true},"stop":true}
-
-Input: "If the customer has failed to log in 2 or more times in the 45 minutes before this event, and their SIM was swapped 60 minutes ago or less, hold it for the analysts as an account takeover, and keep checking the rest."
-Output:
-{"when":{"all":[{"fact":"f.failed_logins_45m","op":"gte","value":2},{"fact":"f.mins_since_sim_swap","op":"lte","value":60}]},"then":{"decision":"HOLD","reason":"ACCOUNT_TAKEOVER","freeze":false},"stop":false}
-`)
-		l.sysPrompt = b.String()
+Example: "If the customer's SIM was swapped 60 minutes ago or less and it's a transfer to a new payee, hold it for the analysts as an account takeover, and keep checking the rest." ->
+{"when":{"all":[{"fact":"f.mins_since_sim_swap","op":"lte","value":60},{"fact":"counterparty.is_new","op":"eq","value":true}]},"then":{"decision":"HOLD","reason":"ACCOUNT_TAKEOVER","freeze":false},"stop":false}`
 	})
 	return l.sysPrompt
 }
@@ -354,11 +262,16 @@ func (l *llmChain) callProvider(ctx context.Context, p ProviderConfig, userPromp
 
 func (l *llmChain) callOpenAICompat(ctx context.Context, p ProviderConfig, userPrompt string) (string, error) {
 	endpoint := p.BaseURL + "/chat/completions"
-	// Keep max_tokens compact (240): a compiled RL §1.1 rule AST is 60-180
-	// tokens, and a compact cap prevents 402 pre-reservation rejections on low-credit accounts.
+	// Free OpenRouter models get generous 1024 max_tokens ($0 cost) plus
+	// reasoning disabled so reasoning-capable models don't truncate JSON or
+	// waste latency on chain-of-thought. Paid models use compact 240 tokens.
+	maxToks := 240
+	if isFreeOpenRouter(p) {
+		maxToks = 1024
+	}
 	payload := map[string]any{
 		"model":       p.Model,
-		"max_tokens":  240,
+		"max_tokens":  maxToks,
 		"temperature": 0,
 		"response_format": map[string]string{
 			"type": "json_object",
@@ -367,6 +280,12 @@ func (l *llmChain) callOpenAICompat(ctx context.Context, p ProviderConfig, userP
 			{"role": "system", "content": l.systemPrompt()},
 			{"role": "user", "content": userPrompt},
 		},
+	}
+	if isFreeOpenRouter(p) {
+		payload["reasoning"] = map[string]any{
+			"effort":  "none",
+			"exclude": true,
+		}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

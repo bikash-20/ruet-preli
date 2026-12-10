@@ -174,6 +174,7 @@ func TestOpenRouterFreeToPaidCascade(t *testing.T) {
 		case "nvidia/nemotron-3.5-super-vl:free",
 			"meta/muse-ember-1.1:free",
 			"recursive/flint-v1.1:free",
+			"liquid/lfm-3-1.7b:free",
 			"openrouter/free":
 			freeHits.Add(1)
 			http.Error(w, "free tier rate limited", http.StatusTooManyRequests)
@@ -208,8 +209,8 @@ func TestOpenRouterFreeToPaidCascade(t *testing.T) {
 	cfg := ConfigFromEnv()
 	comp := NewCompiler(cfg)
 	gotProviders := comp.Providers()
-	if len(gotProviders) != 7 {
-		t.Fatalf("expected 7 OpenRouter cascade models (4 free + 3 paid), got %v", gotProviders)
+	if len(gotProviders) != 8 {
+		t.Fatalf("expected 8 OpenRouter cascade models (5 free + 3 paid), got %v", gotProviders)
 	}
 
 	unseen := "When tiny probing card swipes happen three times quickly, decline it as card testing and freeze the account, and don't check any further rules."
@@ -220,7 +221,7 @@ func TestOpenRouterFreeToPaidCascade(t *testing.T) {
 	if cr.When.Fact != "f.small_card_10m" || !cr.When.Value.Equal(domain.Int(3)) {
 		t.Fatalf("unexpected AST: %s", DescribeCondition(cr.When))
 	}
-	if freeHits.Load() != 4 || paidHits.Load() != 1 {
-		t.Fatalf("expected 4 parallel free attempts + 1 paid fallback hit, got free=%d paid=%d", freeHits.Load(), paidHits.Load())
+	if freeHits.Load() != 5 || paidHits.Load() != 1 {
+		t.Fatalf("expected 5 parallel free attempts + 1 paid fallback hit, got free=%d paid=%d", freeHits.Load(), paidHits.Load())
 	}
 }
