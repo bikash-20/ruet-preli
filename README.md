@@ -11,7 +11,8 @@ graded by an automated harness that runs against a live public URL.
 > | **Live URL** | <https://night-watch-oj1s.onrender.com> |
 > | **Health** | `GET /health` → `{"status":"ok"}` |
 > | **Practice set** | 7 / 7 deliveries match, replayed against the live URL |
-> | **Load** | 310 concurrent `/decide` requests: 310 × HTTP 200, p99 0.67 s, max 1.11 s (contract: 8 s) |
+> | **Load** | 310 concurrent `/decide` requests: 310 × HTTP 200, p99 0.79 s, max 1.10 s (contract: 8 s) |
+> | **Idempotency** | 30 concurrent deliveries of one event: one decision, one money effect |
 > | **Hosting** | Render free plan, Docker, `singapore` |
 >
 > The contract is transcribed in [`specs/spec.md`](specs/spec.md); the delivery

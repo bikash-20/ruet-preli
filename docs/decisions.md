@@ -240,3 +240,81 @@ ledger's debit/reserve/release/capture paths, freeze semantics, hold-capacity
 bucketing by Dhaka hour, analyst verdicts including `ANALYST_VERDICT` on an
 INTERNAL transfer, idempotent duplicate replay, payload mismatch, late-copy
 staleness, and concurrent bursts on one and many sessions.
+
+---
+
+## 2026-12-10 — The free plan is the right plan
+
+**Context:** the deployment needed a compute plan. The obvious instinct is to pay
+for a paid instance so the service never sleeps.
+
+**Decision:** the Render **free** plan, with a Docker web service in `singapore`.
+
+**Why:** the specification settles it. PS §5 says the grader "waits up to 90
+seconds for this before our first night, so cold starts on free hosting are
+fine", and PS §12 makes the same promise enforceable: "`GET /health` returns 200
+within 90 s of the grader's first call". A Go static binary in a distroless
+image starts in well under a second, so a wake-from-sleep costs far less than
+the readiness window allows. A paid plan would buy nothing the specification
+asks for.
+
+The one thing free tier does cost is a cold start *mid-night*, when the grader
+is already sending events. Render's health check probes the service
+continuously, and a service that answers promptly does not spin down.
+
+**How to apply:** keep the health check path at `/health` and keep the container
+small. If the 90-second window is ever violated, revisit the plan — but only
+then.
+
+---
+
+## 2026-12-10 — The response map has its own lock
+
+**Context:** the HTTP layer answers a duplicate delivery from a "fast path" that
+runs *before* the session lock is taken, so a duplicate does not have to wait
+for the night to finish whatever it was doing. That fast path read the
+stored-response map, and the locked write that stores a new response touched
+the same map. The race detector found it: two concurrent deliveries of one seq
+could interleave a map read with a map write.
+
+**Decision:** the stored-response map gets its own `RWMutex`, separate from the
+per-session mutex. The "opened" flag becomes an `atomic.Bool` for the same
+reason — it is read on the fast path and written once by `Init` under the
+session lock.
+
+**Why:** the map is the only state touched both on the fast path and under the
+session lock. Giving it its own lock keeps the fast path lock-free without
+making the map unsafe. Both locks are per session, so concurrent nights still
+run in parallel — the property the concurrency dimension (12 of the 100 marks)
+depends on. A global lock would have been simpler and would have serialised
+every night against every other night.
+
+**How to apply:** any new state read on the fast path needs its own
+synchronisation. Run `go test -race ./...` before every deploy; it is the only
+thing that catches this class of bug, and the symptom without it — a corrupted
+map — is silent and rare.
+
+---
+
+## 2026-12-10 — Synthetic nights declare their expected answers
+
+**Context:** the synthetic night generator had to decide what a generated night
+asserts. Two options: record what the implementation happens to return, or
+state what the specification requires.
+
+**Decision:** every generated night declares the expected decision, reason
+codes, matched rules, actions, balance and facts up front, and the test checks
+the service against that declaration.
+
+**Why:** a generator that records the current behaviour only proves that the
+behaviour has not changed. A generator that states the expected answer names
+the rule that was broken when it fails. The reason vocabulary is closed (RL
+§1.7), so the expectations are derivable from the specification rather than
+from the code.
+
+**How to apply:** when a generated night fails, decide from the specification
+whether the implementation or the expectation is wrong — and fix the
+expectation only after checking PS §10 and RL §1.7. Two failures during
+development were test bugs (a wrong `ref_seq` and a wrong expectation that
+`SESSION_START` is acknowledged rather than approved), and one was a real data
+race in the service.

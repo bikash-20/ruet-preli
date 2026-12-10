@@ -33,8 +33,15 @@ free plan, built from `infra/Dockerfile` via the blueprint in `render.yaml`.
 The public URL is recorded in `infra/public-url.txt`.
 
 Measured on 2026-12-10 against the live URL: 310 concurrent `/decide` requests
-across 10 simultaneous nights returned 310 × HTTP 200, with p50 0.14 s, p95
-0.25 s, p99 0.67 s and a maximum of 1.11 s — against the 8-second contract.
+across 10 simultaneous nights returned 310 × HTTP 200, with p50 0.11 s, p95
+0.20 s, p99 0.79 s and a maximum of 1.10 s — against the 8-second contract.
+Thirty concurrent deliveries of a single event produced one decision, one
+distinct response body and one money effect.
+
+`go test -race ./...` is part of the deploy gate: the stored-response map is
+read on a fast path outside the session lock, and the race detector is the only
+thing that catches that class of bug. The symptom without it — a corrupted map
+— is silent and rare.
 
 ## Post-grader diagnosis
 
