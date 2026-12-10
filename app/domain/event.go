@@ -164,6 +164,25 @@ func (e *Event) HasPath(path string) bool {
 	return v.kind != KindMissing && v.kind != KindNull
 }
 
+// AccountID returns the event's account, or "" when it has none.
+func (e *Event) AccountID() string {
+	s, _ := e.PathString("event.account_id")
+	return s
+}
+
+// Amount returns the event's amount, or 0 when it has none.
+func (e *Event) Amount() int64 {
+	i, _ := e.PathInt("event.amount")
+	return i
+}
+
+// CounterpartyAccountID returns the payee's account, or "" when the event has
+// no counterparty.
+func (e *Event) CounterpartyAccountID() string {
+	s, _ := e.PathString("event.counterparty.account_id")
+	return s
+}
+
 // FieldString reads a top-level string field of the raw event.
 func (e *Event) FieldString(name string) (string, bool) {
 	raw, ok := e.Raw[name]

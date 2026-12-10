@@ -23,16 +23,16 @@ var featurePhrases = map[string][]string{
 	// window in the sentence selects the feature. Their bare names are
 	// therefore ambiguous across the table's windows and must not be matched
 	// by the general phrase matcher.
-	"f.out_count_10m":  {},
-	"f.out_count_15m":  {},
-	"f.out_count_20m":  {},
-	"f.out_count_25m":  {},
-	"f.out_count_30m":  {},
-	"f.out_cnt_60m":    {},
-	"f.out_sum_15m":    {},
-	"f.out_sum_30m":    {},
-	"f.out_sum_60m":    {},
-	"f.out_sum_90m":    {},
+	"f.out_count_10m":   {},
+	"f.out_count_15m":   {},
+	"f.out_count_20m":   {},
+	"f.out_count_25m":   {},
+	"f.out_count_30m":   {},
+	"f.out_cnt_60m":     {},
+	"f.out_sum_15m":     {},
+	"f.out_sum_30m":     {},
+	"f.out_sum_60m":     {},
+	"f.out_sum_90m":     {},
 	"f.out_sum_30m_inc": {},
 	"f.mins_since_out": {
 		"the minutes since the latest outgoing payment from the same account",
@@ -57,18 +57,18 @@ var featurePhrases = map[string][]string{
 	},
 
 	// --- MFS cash-outs ------------------------------------------------------
-	"f.agents_90m":    {},
+	"f.agents_90m":     {},
 	"f.cash_count_60m": {},
-	"f.cash_max_45m":  {},
-	"f.cashouts_10m":  {},
+	"f.cash_max_45m":   {},
+	"f.cashouts_10m":   {},
 
 	// --- card payments, by card ---------------------------------------------
-	"f.card_30m":        {},
-	"f.card_cnt_5m":     {},
-	"f.card_count_10m":  {},
-	"f.card_max_120m":   {},
-	"f.card_max_30m":    {},
-	"f.card_txn_15m":    {},
+	"f.card_30m":       {},
+	"f.card_cnt_5m":    {},
+	"f.card_count_10m": {},
+	"f.card_max_120m":  {},
+	"f.card_max_30m":   {},
+	"f.card_txn_15m":   {},
 	"f.small_card_10m": {
 		"the number of card payments of at most 100 Taka with the same card",
 		"the number of small card payments with the same card",

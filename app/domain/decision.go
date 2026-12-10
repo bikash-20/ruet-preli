@@ -169,14 +169,14 @@ func decisionSeverity(d Decision) int {
 // outcome per RL §1.2 and PS §8.2 / §10.2.
 //
 // Rules are evaluated in (priority asc, id asc) order.
-// - A rule with stop:true halts further evaluation ONLY if it matches.
-// - When multiple rules match, matched_rules records all their IDs in
-//   evaluation order, the winning decision follows strictness
-//   (DECLINE > HOLD > APPROVE), reason_codes preserves evaluation order
-//   (deduplicated, dropping NONE when any fraud reason matched), and Freeze is
-//   true iff the final decision is DECLINE and any matched DECLINE rule has
-//   freeze:true.
-// - If no rule matches, the ruleset's default applies.
+//   - A rule with stop:true halts further evaluation ONLY if it matches.
+//   - When multiple rules match, matched_rules records all their IDs in
+//     evaluation order, the winning decision follows strictness
+//     (DECLINE > HOLD > APPROVE), reason_codes preserves evaluation order
+//     (deduplicated, dropping NONE when any fraud reason matched), and Freeze is
+//     true iff the final decision is DECLINE and any matched DECLINE rule has
+//     freeze:true.
+//   - If no rule matches, the ruleset's default applies.
 func (rs *Ruleset) Evaluate(lookup func(string) Value) Evaluation {
 	ordered := rs.Ordered()
 	var matched []CompiledRule
