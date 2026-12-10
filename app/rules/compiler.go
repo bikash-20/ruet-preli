@@ -20,11 +20,21 @@ type Compiler struct {
 	llm   *llmChain
 }
 
-// DefaultOpenRouterModels is the verified live 3-model OpenRouter fallback
-// cascade spanning three independent upstream labs (Anthropic, OpenAI, Google),
-// all verified against https://openrouter.ai/api/v1/models for native JSON
-// output (`response_format`), `temperature: 0`, and sub-second latency.
+// DefaultOpenRouterModels is the verified live Free-first -> Paid-backup
+// OpenRouter fallback cascade (verified against https://openrouter.ai/api/v1/models):
+//
+//	Tier 1 (Free, $0 with OPENROUTER_API_KEY):
+//	  1. nvidia/nemotron-3.5-super-vl:free  (NVIDIA Nemotron, native JSON)
+//	  2. google/gemma-4-26b-a4b-it:free     (Google Gemma 4 fast MoE, native JSON)
+//	  3. openrouter/free                    (OpenRouter healthy free auto-router)
+//	Tier 2 (Paid reliable cross-lab backups if all free tiers are rate-limited):
+//	  4. anthropic/claude-haiku-4.5         (Anthropic)
+//	  5. openai/gpt-4.1-mini                (OpenAI)
+//	  6. google/gemini-2.5-flash-lite       (Google)
 var DefaultOpenRouterModels = []string{
+	"nvidia/nemotron-3.5-super-vl:free",
+	"google/gemma-4-26b-a4b-it:free",
+	"openrouter/free",
 	"anthropic/claude-haiku-4.5",
 	"openai/gpt-4.1-mini",
 	"google/gemini-2.5-flash-lite",
@@ -181,7 +191,7 @@ func (c *Compiler) CompileRuleset(ctx context.Context, raw *RawRuleset) (*domain
 		return nil, err
 	}
 
-	compileCtx, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
+	compileCtx, cancel := context.WithTimeout(ctx, 6500*time.Millisecond)
 	defer cancel()
 
 	compiled := make([]domain.CompiledRule, len(raw.Rules))

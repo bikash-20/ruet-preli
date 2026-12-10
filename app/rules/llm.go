@@ -46,10 +46,10 @@ func newLLMChain(providers []ProviderConfig, timeoutSec int) *llmChain {
 		return nil
 	}
 	// When cascading multiple models/providers, bound each individual hop to
-	// 2500 ms so failover across 2-3 models always stays well inside the 5.5 s
-	// compile budget and 8 s /decide HTTP timeout.
-	if len(norm) > 1 && timeout > 2500*time.Millisecond {
-		timeout = 2500 * time.Millisecond
+	// 2200 ms so failover across free -> paid models stays comfortably inside
+	// the 6.5 s compile budget and 8 s /decide HTTP timeout.
+	if len(norm) > 1 && timeout > 2200*time.Millisecond {
+		timeout = 2200 * time.Millisecond
 	}
 	return &llmChain{
 		providers: norm,

@@ -1067,10 +1067,13 @@ func resolveFactFromPhrase(orig, fullLower string) string {
 	if strings.Contains(l, "amount") {
 		return "event.amount"
 	}
-	if strings.Contains(l, "account") {
+	if strings.Contains(l, "account id") || strings.Contains(l, "account_id") ||
+		strings.Contains(l, "sending account") || strings.Contains(l, "own account") ||
+		strings.Contains(l, "account used") || strings.Contains(l, "from account") {
 		return "event.account_id"
 	}
-	if strings.Contains(l, "customer") {
+	if strings.Contains(l, "customer id") || strings.Contains(l, "customer's id") ||
+		strings.Contains(l, "customer_id") || l == "the customer" || l == "customer" {
 		return "event.customer.id"
 	}
 
@@ -1138,8 +1141,10 @@ func parseSingleLiteral(rhs, fact string) (domain.Value, bool) {
 	case "null":
 		return domain.Null(), true
 	}
-	if n, err := strconv.ParseInt(strings.Fields(rhs)[0], 10, 64); err == nil {
-		return domain.Int(n), true
+	if fields := strings.Fields(rhs); len(fields) > 0 {
+		if n, err := strconv.ParseInt(fields[0], 10, 64); err == nil {
+			return domain.Int(n), true
+		}
 	}
 	if rail, ok := matchRail(lower); ok {
 		return domain.Str(rail), true

@@ -156,11 +156,12 @@ func TestMultiProviderFallbackChain(t *testing.T) {
 	}
 }
 
-// TestOpenRouterThreeModelCascade verifies that setting a single
-// OPENROUTER_API_KEY automatically expands into the 3-model cross-lab cascade
-// (anthropic/claude-haiku-4.5 -> openai/gpt-4.1-mini -> google/gemini-2.5-flash-lite)
-// and seamlessly fails over across all 3 models on outage/rate-limit.
-func TestOpenRouterThreeModelCascade(t *testing.T) {
+// TestOpenRouterFreeToPaidCascade verifies that setting a single
+// OPENROUTER_API_KEY automatically expands into the 6-model Free-first ->
+// Paid-backup cascade (Nemotron:free -> Gemma:free -> openrouter/free ->
+// Claude Haiku -> GPT-4.1 Mini -> Gemini Flash Lite) and seamlessly fails over
+// from free models to paid models when free tiers are rate-limited.
+func TestOpenRouterFreeToPaidCascade(t *testing.T) {
 	var seenModels []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -170,23 +171,24 @@ func TestOpenRouterThreeModelCascade(t *testing.T) {
 		seenModels = append(seenModels, req.Model)
 
 		switch req.Model {
+		case "nvidia/nemotron-3.5-super-vl:free",
+			"google/gemma-4-26b-a4b-it:free",
+			"openrouter/free":
+			http.Error(w, "free tier rate limited", http.StatusTooManyRequests)
 		case "anthropic/claude-haiku-4.5":
-			http.Error(w, "upstream overloaded", http.StatusServiceUnavailable)
-		case "openai/gpt-4.1-mini":
-			http.Error(w, "rate limited", http.StatusTooManyRequests)
-		case "google/gemini-2.5-flash-lite":
+			// Also test prose-wrapped JSON extraction.
 			resp := map[string]any{
 				"choices": []map[string]any{
 					{
 						"message": map[string]string{
-							"content": `{"when":{"fact":"f.small_card_10m","op":"gte","value":3},"then":{"decision":"DECLINE","reason":"CARD_TESTING","freeze":true},"stop":true}`,
+							"content": "Here is the compiled rule:\n```json\n{\"when\":{\"fact\":\"f.small_card_10m\",\"op\":\"gte\",\"value\":3},\"then\":{\"decision\":\"DECLINE\",\"reason\":\"CARD_TESTING\",\"freeze\":true},\"stop\":true}\n```",
 						},
 					},
 				},
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 		default:
-			http.Error(w, "unexpected model", http.StatusBadRequest)
+			http.Error(w, "unexpected model "+req.Model, http.StatusBadRequest)
 		}
 	}))
 	defer srv.Close()
@@ -203,22 +205,30 @@ func TestOpenRouterThreeModelCascade(t *testing.T) {
 	cfg := ConfigFromEnv()
 	comp := NewCompiler(cfg)
 	gotProviders := comp.Providers()
-	if len(gotProviders) != 3 {
-		t.Fatalf("expected 3 OpenRouter cascade models, got %v", gotProviders)
+	if len(gotProviders) != 6 {
+		t.Fatalf("expected 6 OpenRouter cascade models (3 free + 3 paid), got %v", gotProviders)
 	}
 
 	unseen := "When tiny probing card swipes happen three times quickly, decline it as card testing and freeze the account, and don't check any further rules."
 	cr, err := comp.CompileRule(context.Background(), RawRule{ID: "R-CASCADE", Priority: 10, Enabled: true, Text: unseen})
 	if err != nil {
-		t.Fatalf("3-model OpenRouter cascade failed: %v", err)
+		t.Fatalf("free-to-paid OpenRouter cascade failed: %v", err)
 	}
 	if cr.When.Fact != "f.small_card_10m" || !cr.When.Value.Equal(domain.Int(3)) {
 		t.Fatalf("unexpected AST: %s", DescribeCondition(cr.When))
 	}
-	if len(seenModels) != 3 ||
-		seenModels[0] != "anthropic/claude-haiku-4.5" ||
-		seenModels[1] != "openai/gpt-4.1-mini" ||
-		seenModels[2] != "google/gemini-2.5-flash-lite" {
-		t.Fatalf("unexpected failover order: %v", seenModels)
+	wantOrder := []string{
+		"nvidia/nemotron-3.5-super-vl:free",
+		"google/gemma-4-26b-a4b-it:free",
+		"openrouter/free",
+		"anthropic/claude-haiku-4.5",
+	}
+	if len(seenModels) != len(wantOrder) {
+		t.Fatalf("unexpected failover sequence: got %v, want %v", seenModels, wantOrder)
+	}
+	for i := range wantOrder {
+		if seenModels[i] != wantOrder[i] {
+			t.Fatalf("hop %d = %q, want %q", i, seenModels[i], wantOrder[i])
+		}
 	}
 }

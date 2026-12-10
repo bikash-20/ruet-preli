@@ -219,6 +219,7 @@ func parseOperator(s string) (domain.Operator, bool) {
 }
 
 func stripMarkdownFences(s string) string {
+	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "```") {
 		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 			s = s[idx+1:]
@@ -226,8 +227,51 @@ func stripMarkdownFences(s string) string {
 		if end := strings.LastIndex(s, "```"); end >= 0 {
 			s = s[:end]
 		}
+		s = strings.TrimSpace(s)
 	}
-	return strings.TrimSpace(s)
+	// If a free model adds brief prose before/after the JSON object, extract
+	// the first balanced top-level {...} JSON object cleanly.
+	if !strings.HasPrefix(s, "{") {
+		if start := strings.IndexByte(s, '{'); start >= 0 {
+			if extracted := extractBalancedJSONObject(s[start:]); extracted != "" {
+				return extracted
+			}
+		}
+	}
+	return s
+}
+
+func extractBalancedJSONObject(s string) string {
+	depth := 0
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inString {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[:i+1]
+			}
+		}
+	}
+	return ""
 }
 
 // DescribeCondition renders a condition as canonical JSON for logs and tests.
