@@ -59,7 +59,10 @@ type envelope struct {
 type decoded struct {
 	Env envelope
 	Raw map[string]json.RawMessage
-	// Body is the original bytes, for the payload hash.
+	// Tree is the decoded body as a generic JSON value, for the payload
+	// fingerprint.
+	Tree any
+	// Body is the original bytes.
 	Body []byte
 }
 
@@ -79,7 +82,11 @@ func decode(body []byte) (*decoded, *apiError) {
 	if err := json.Unmarshal(body, &env); err != nil {
 		return nil, errf(http.StatusBadRequest, ErrMalformedJSON)
 	}
-	return &decoded{Env: env, Raw: raw, Body: body}, nil
+	var tree any
+	if err := json.Unmarshal(body, &tree); err != nil {
+		return nil, errf(http.StatusBadRequest, ErrMalformedJSON)
+	}
+	return &decoded{Env: env, Raw: raw, Tree: tree, Body: body}, nil
 }
 
 // validateEnvelope checks the envelope fields (PS §7.2).

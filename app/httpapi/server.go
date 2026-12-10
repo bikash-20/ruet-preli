@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -122,7 +124,7 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hash := hashBody(dec.Body)
+	hash := hashBody(dec.Tree)
 
 	// The session must exist and have been opened.
 	sess, ok := s.lookup(dec.Env.SessionID)
@@ -341,10 +343,51 @@ func (s *Server) lookup(id string) (*session.Session, bool) {
 	return sess, true
 }
 
-// hashBody returns the SHA-256 of a request payload, for PAYLOAD_MISMATCH.
-func hashBody(body []byte) string {
-	sum := sha256.Sum256(body)
+// hashBody returns a stable fingerprint of a request payload, for
+// PAYLOAD_MISMATCH.
+//
+// The hash is taken over the canonical JSON form — object keys sorted, numbers
+// normalised — not over the raw bytes. Two deliveries of the same event are
+// the same payload even if the sender serialised them with the keys in a
+// different order, and a genuine mismatch (a different amount, a different
+// timestamp) still hashes differently.
+func hashBody(tree any) string {
+	canon, err := json.Marshal(canonicalise(tree))
+	if err != nil {
+		// canonicalise cannot fail on decoded JSON, but fall back to the raw
+		// bytes rather than silently treating every payload as identical.
+		sum := sha256.Sum256([]byte(fmt.Sprint(tree)))
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256(canon)
 	return hex.EncodeToString(sum[:])
+}
+
+// canonicalise rewrites a decoded JSON tree into a form whose marshalling is
+// stable: object keys sorted, and numbers rendered by value.
+func canonicalise(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = canonicalise(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = canonicalise(val)
+		}
+		return out
+	case json.Number:
+		// Normalise "5000" and "5000.0" to the same string.
+		if i, err := t.Int64(); err == nil {
+			return strconv.FormatInt(i, 10)
+		}
+		return t.String()
+	default:
+		return v
+	}
 }
 
 // writeError writes an error reply (PS §8.4).
