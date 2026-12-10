@@ -80,6 +80,7 @@ func TestErrorPrecedence(t *testing.T) {
 		t.Fatalf("SESSION_START failed: %d %s", code, body)
 	}
 
+	const validCustomer = `{"id":"C-1","segment":"SALARIED","age_band":"26-35","account_age_days":365,"last_active_days":1,"avg_monthly_out":20000,"home_geo":"Dhaka"}`
 	cases := []struct {
 		name   string
 		body   string
@@ -136,49 +137,61 @@ func TestErrorPrecedence(t *testing.T) {
 		},
 		{
 			name:   "session has had no SESSION_START",
-			body:   `{"session_id":"S-NEVER","seq":2,"type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"device_id":"D-1","geo":"Dhaka","success":true}`,
+			body:   `{"session_id":"S-NEVER","seq":2,"type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"device_id":"D-1","geo":"Dhaka","success":true}`,
 			status: 400,
 			code:   "UNKNOWN_SESSION",
 		},
 		{
 			name:   "type-specific field absent",
-			body:   `{"session_id":"S-E","seq":2,"type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"device_id":"D-1","geo":"Dhaka"}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"device_id":"D-1","geo":"Dhaka"}`,
 			status: 400,
 			code:   "MISSING_FIELD",
 		},
 		{
 			name:   "type-specific field is null",
-			body:   `{"session_id":"S-E","seq":2,"type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"device_id":"D-1","geo":"Dhaka","success":null}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"device_id":"D-1","geo":"Dhaka","success":null}`,
 			status: 400,
 			code:   "MISSING_FIELD",
 		},
 		{
+			name:   "counterparty.first_seen key absent",
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-1","amount":5000,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N"}}`,
+			status: 400,
+			code:   "MISSING_FIELD",
+		},
+		{
+			name:   "seq is a string (INVALID_FIELD not MALFORMED_JSON)",
+			body:   `{"session_id":"S-E","seq":"two","type":"LOGIN","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"device_id":"D-1","geo":"Dhaka","success":true}`,
+			status: 400,
+			code:   "INVALID_FIELD",
+		},
+		{
 			name:   "amount is not an integer",
-			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":"5000","rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-1","amount":"5000","rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
 			status: 400,
 			code:   "INVALID_FIELD",
 		},
 		{
 			name:   "amount is zero",
-			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":0,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-1","amount":0,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
 			status: 400,
 			code:   "INVALID_FIELD",
 		},
 		{
 			name:   "amount is negative",
-			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":-100,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-1","amount":-100,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
 			status: 400,
 			code:   "INVALID_FIELD",
 		},
 		{
 			name:   "rail is unknown",
-			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":5000,"rail":"CARRIER_PIGEON","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-1","amount":5000,"rail":"CARRIER_PIGEON","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
 			status: 400,
 			code:   "INVALID_FIELD",
 		},
 		{
 			name:   "timestamp is malformed",
-			body:   `{"session_id":"S-E","seq":2,"type":"LOGIN","ts":"10/12/2026 22:01","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"device_id":"D-1","geo":"Dhaka","success":true}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"LOGIN","ts":"10/12/2026 22:01","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"device_id":"D-1","geo":"Dhaka","success":true}`,
 			status: 400,
 			code:   "INVALID_FIELD",
 		},
@@ -190,13 +203,13 @@ func TestErrorPrecedence(t *testing.T) {
 		},
 		{
 			name:   "account is not one of the night's accounts",
-			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-999","amount":5000,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-999","amount":5000,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`,
 			status: 400,
 			code:   "UNKNOWN_ACCOUNT",
 		},
 		{
 			name:   "INTERNAL transfer to an account outside the night",
-			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":5000,"rail":"INTERNAL","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"A-999","bank":"Byte City Bank","name":"N","first_seen":null}}`,
+			body:   `{"session_id":"S-E","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCustomer + `,"account_id":"A-1","amount":5000,"rail":"INTERNAL","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"A-999","bank":"Byte City Bank","name":"N","first_seen":null}}`,
 			status: 400,
 			code:   "UNKNOWN_ACCOUNT",
 		},
@@ -228,15 +241,16 @@ func TestInvalidEventChangesNoState(t *testing.T) {
 		t.Fatalf("SESSION_START failed: %d %s", code, body)
 	}
 
+	const validCust = `{"id":"C-1","segment":"SALARIED","age_band":"26-35","account_age_days":365,"last_active_days":1,"avg_monthly_out":20000,"home_geo":"Dhaka"}`
 	// An invalid event at seq 2.
-	bad := `{"session_id":"S-E2","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":0,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`
+	bad := `{"session_id":"S-E2","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCust + `,"account_id":"A-1","amount":0,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`
 	if status, code := postRaw(t, ts.URL, bad); status != 400 || code != "INVALID_FIELD" {
 		t.Fatalf("got %d %s, want 400 INVALID_FIELD", status, code)
 	}
 
 	// Now send a VALID event with the same seq 2. It must be accepted, which
 	// proves the invalid event did not take seq 2's turn.
-	good := `{"session_id":"S-E2","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":{"id":"C-1"},"account_id":"A-1","amount":5000,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`
+	good := `{"session_id":"S-E2","seq":2,"type":"TRANSFER","ts":"2026-12-10T22:01:00+06:00","received_at":"2026-12-10T22:01:00+06:00","customer":` + validCust + `,"account_id":"A-1","amount":5000,"rail":"NPSB","device_id":"D-1","geo":"Dhaka","counterparty":{"account_id":"X-1","bank":"EBL","name":"N","first_seen":null}}`
 	status, body := postRaw(t, ts.URL, good)
 	if status != 200 {
 		t.Fatalf("valid event at the rejected seq got %d %s, want 200", status, body)

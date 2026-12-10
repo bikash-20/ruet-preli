@@ -1,8 +1,6 @@
 package session
 
 import (
-	"fmt"
-
 	"nightwatch/domain"
 )
 
@@ -61,23 +59,7 @@ func (s *Session) ApplyVerdict(cur *domain.Event) *Response {
 		}
 	}
 
-	explanation := fmt.Sprintf("ACK: analyst verdict %s on seq %d applied.", verdict, refSeq)
-	if !hadStored {
-		explanation = fmt.Sprintf("ACK: analyst verdict %s on seq %d; that event was never processed, so it has no money effect.",
-			verdict, refSeq)
-	} else if hold == nil {
-		explanation = fmt.Sprintf("ACK: analyst verdict %s on seq %d; that event was not an open HOLD, so it has no money effect.",
-			verdict, refSeq)
-	}
-
-	return &Response{
-		Status:       200,
-		Decision:     domain.DecAck,
-		ReasonCodes:  []domain.Reason{domain.ReasonNone},
-		MatchedRules: []string{},
-		Actions:      []Action{},
-		Explanation:  explanation,
-	}
+	return ack()
 }
 
 // eventBySeq returns the processed event with the given seq, if any.

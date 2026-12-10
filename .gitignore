@@ -1,4 +1,4 @@
-# Ignore
+# Secrets & Environment
 .env
 .env.*
 *.log
@@ -8,12 +8,26 @@ node_modules/
 *.pyc
 bin/
 
-# Go
+# Go build outputs
 /app/nightwatch
 /app/bin/
 /app/vendor/
 
-# Render
+# Render local artifacts
 .render/
 infra/blueprint-plan.json
 infra/blueprint-create.json
+
+# Internal planning, handoff context & raw problem docs (kept local, excluded from GitHub)
+plan.md
+plan2.md
+AGENTS.md
+architecture.md
+skill.md
+docs/
+specs/
+problem_set/
+tests/
+app/README.md
+infra/README.md
+scripts/README-practice.md

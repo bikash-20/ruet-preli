@@ -378,51 +378,6 @@ func AllFeatureNames() []string {
 	return out
 }
 
-// FeaturePhrases returns every feature keyword entry, for the compiler.
-func FeaturePhrases() []keyword {
-	out := make([]keyword, 0, len(featureSpecs))
-	for _, s := range featureSpecs {
-		out = append(out, keyword{Name: s.Name, Kind: FactFeature, Phrases: featurePhrases[s.Name]})
-	}
-	return out
-}
-
-// BuiltinPhrases returns the built-in fact entries, for the compiler.
-func BuiltinPhrases() []keyword { return builtinFacts }
-
-// EventFieldPhrases returns the event field entries, for the compiler.
-func EventFieldPhrases() []keyword { return eventFields }
-
-// AllPhrases returns every keyword table entry.
-//
-// The compiler matches the longest phrase at a position, so the entries are
-// ordered longest-first: "the number of outgoing payments ... in the 10
-// minutes" must be tried before a shorter fragment that might match inside
-// it.
-func AllPhrases() []keyword {
-	all := make([]keyword, 0, len(featureSpecs)+len(builtinFacts)+len(eventFields))
-	all = append(all, FeaturePhrases()...)
-	all = append(all, builtinFacts...)
-	all = append(all, eventFields...)
-	for i := 1; i < len(all); i++ {
-		for j := i; j > 0 && phraseLen(all[j].Phrases) > phraseLen(all[j-1].Phrases); j-- {
-			all[j], all[j-1] = all[j-1], all[j]
-		}
-	}
-	return all
-}
-
-// phraseLen returns the length of the longest phrase of a keyword.
-func phraseLen(phrases []string) int {
-	m := 0
-	for _, p := range phrases {
-		if len(p) > m {
-			m = len(p)
-		}
-	}
-	return m
-}
-
 // NormalisePhrase lower-cases a phrase and collapses whitespace.
 func NormalisePhrase(s string) string {
 	s = FoldCase(s)

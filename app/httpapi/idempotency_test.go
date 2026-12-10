@@ -85,27 +85,41 @@ func TestPayloadMismatch(t *testing.T) {
 }
 
 // TestOutOfOrderIsStillProcessed covers PS §6 and the practice night's ooo
-// wave.
-//
-// A higher seq alone must NOT make a lower seq stale: the wave delivers seq 4
-// before seq 3, and seq 3 must still be processed.
+// wave: seq 3 arrives BEFORE seq 2 concurrently (50ms stagger); the sequencer
+// buffers seq 3, processes seq 2 FIRST (balance 100000 -> 98000), and then
+// immediately drains seq 3 (balance 98000 -> 97000) in strict seq order.
 func TestOutOfOrderIsStillProcessed(t *testing.T) {
 	n := newNight(t, "S-OOO", accounts([3]any{"A-1", "C-1", 100000}), 5, nil)
 
-	// seq 3 arrives first.
-	body := n.mustSend(n.transfer(3, "2026-12-10T22:06:00+06:00", "A-1", "1000", "NPSB", "X-1"))
-	if body["decision"] != "APPROVE" {
-		t.Fatalf("decision = %v, want APPROVE", body["decision"])
-	}
+	ev3 := mustMarshal(t, n.transfer(3, "2026-12-10T22:06:00+06:00", "A-1", "1000", "NPSB", "X-1"))
+	ev2 := mustMarshal(t, n.transfer(2, "2026-12-10T22:05:00+06:00", "A-1", "2000", "NPSB", "X-1"))
 
-	// Now seq 2, the one we skipped. The gap timeout has not elapsed, so it
-	// is not stale.
-	body = n.mustSend(n.transfer(2, "2026-12-10T22:05:00+06:00", "A-1", "2000", "NPSB", "X-1"))
-	if body["decision"] != "APPROVE" {
-		t.Fatalf("decision = %v, want APPROVE (a late-but-in-time seq is processed)", body["decision"])
+	type res struct {
+		status int
+		body   map[string]any
+		err    error
 	}
-	if body["balance_after"] != float64(97000) {
-		t.Fatalf("balance_after = %v, want 97000 (both transfers applied)", body["balance_after"])
+	ch3 := make(chan res, 1)
+	go func() {
+		st, raw, err := postBytesSafe(n.ts.URL, ev3)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		ch3 <- res{status: st, body: m, err: err}
+	}()
+
+	// Realistic OOO stagger (<100ms per PS §6.2).
+	time.Sleep(50 * time.Millisecond)
+
+	st2, raw2 := postBytes(t, n.ts.URL, ev2)
+	var b2 map[string]any
+	_ = json.Unmarshal(raw2, &b2)
+	r3 := <-ch3
+
+	if st2 != 200 || b2["decision"] != "APPROVE" || b2["balance_after"] != float64(98000) {
+		t.Fatalf("seq 2 got status=%d body=%v, want APPROVE balance_after=98000", st2, b2)
+	}
+	if r3.err != nil || r3.status != 200 || r3.body["decision"] != "APPROVE" || r3.body["balance_after"] != float64(97000) {
+		t.Fatalf("seq 3 got err=%v status=%d body=%v, want APPROVE balance_after=97000", r3.err, r3.status, r3.body)
 	}
 }
 
@@ -153,7 +167,11 @@ func TestConcurrentNightsAreIsolated(t *testing.T) {
 			"type":         "TRANSFER",
 			"ts":           "2026-12-10T22:05:00+06:00",
 			"received_at":  "2026-12-10T22:05:00+06:00",
-			"customer":     map[string]any{"id": "C-1"},
+			"customer": map[string]any{
+				"id": "C-1", "segment": "SALARIED", "age_band": "26-35",
+				"account_age_days": 400, "last_active_days": 2,
+				"avg_monthly_out": 20000, "home_geo": "Dhaka",
+			},
 			"account_id":   "A-1",
 			"amount":       json.Number(amount),
 			"rail":         "NPSB",

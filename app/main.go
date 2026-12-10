@@ -1,9 +1,5 @@
-// Command nightwatch serves the Night Watch API: GET /health and POST /decide.
-//
-// The service keeps every night's state in memory, keyed by session_id, and
-// holds no database: the grader's nights are short-lived and isolated, so a
-// process-local map is both sufficient and the cheapest thing that can meet
-// the 8-second per-request budget.
+// Command nightwatch serves the Night Watch real-time fraud detection API:
+// GET /health and POST /decide.
 package main
 
 import (
@@ -13,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,10 +18,17 @@ import (
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	logOpts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	if strings.EqualFold(os.Getenv("LOG_FORMAT"), "json") {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, logOpts)))
+	} else {
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, logOpts)))
+	}
 
-	compiler := rules.NewCompiler(rules.ConfigFromEnv())
+	cfg := rules.ConfigFromEnv()
+	compiler := rules.NewCompiler(cfg)
 	srv := httpapi.NewServer(compiler)
+	defer srv.Close()
 
 	addr := os.Getenv("PORT")
 	if addr == "" {
@@ -35,15 +39,17 @@ func main() {
 		Addr:              ":" + addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		// The grader allows 8 s per request. The server timeout is set a
-		// little above it so a slow request is answered, not cut off.
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
-		slog.Info("nightwatch listening", "addr", httpSrv.Addr)
+		slog.Info("nightwatch listening",
+			"addr", httpSrv.Addr,
+			"compiler_mode", cfg.Mode,
+			"llm_fallback_chain", compiler.Providers(),
+		)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server stopped", "err", err)
 			os.Exit(1)
@@ -54,10 +60,10 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
 
-	slog.Info("shutting down")
+	slog.Info("shutting down gracefully")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(ctx); err != nil {
-		slog.Error("shutdown", "err", err)
+		slog.Error("shutdown error", "err", err)
 	}
 }

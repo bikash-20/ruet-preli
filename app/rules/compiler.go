@@ -17,57 +17,120 @@ import (
 type Compiler struct {
 	mode  Mode
 	cache *ruleCache
-	llm   *llmCompiler
+	llm   *llmChain
+}
+
+// DefaultOpenRouterModels is the verified live 3-model OpenRouter fallback
+// cascade spanning three independent upstream labs (Anthropic, OpenAI, Google),
+// all verified against https://openrouter.ai/api/v1/models for native JSON
+// output (`response_format`), `temperature: 0`, and sub-second latency.
+var DefaultOpenRouterModels = []string{
+	"anthropic/claude-haiku-4.5",
+	"openai/gpt-4.1-mini",
+	"google/gemini-2.5-flash-lite",
 }
 
 // ConfigFromEnv builds a compiler configuration from environment variables:
-//   - COMPILER_MODE: "hybrid" (default), "deterministic", or "llm"
-//   - GEMINI_API_KEY: enables Gemini provider
-//   - OPENAI_API_KEY / GROQ_API_KEY / LLM_API_KEY: enables OpenAI-compatible provider
-//   - LLM_PROVIDER: "gemini" or "openai" (auto-detected if omitted)
-//   - LLM_MODEL: override model name
-//   - LLM_BASE_URL: override API base URL
+//   - COMPILER_MODE: "hybrid" (default: deterministic primary + LLM fallback),
+//     "llm_first", "deterministic", or "llm"
+//   - Multi-provider LLM fallback chain (evaluated in order when configured):
+//     1. OPENROUTER_API_KEY -> automatic 3-model OpenRouter cascade:
+//        anthropic/claude-haiku-4.5 -> openai/gpt-4.1-mini -> google/gemini-2.5-flash-lite
+//        (override with comma-separated OPENROUTER_MODELS, or prepend with OPENROUTER_MODEL)
+//     2. OPENAI_API_KEY     (+ optional OPENAI_MODEL, OPENAI_BASE_URL)
+//     3. ANTHROPIC_API_KEY  (+ optional ANTHROPIC_MODEL, ANTHROPIC_BASE_URL)
+//     4. GEMINI_API_KEY     (+ optional GEMINI_MODEL, GEMINI_BASE_URL)
 func ConfigFromEnv() Config {
 	mode := Mode(strings.ToLower(strings.TrimSpace(os.Getenv("COMPILER_MODE"))))
 	if mode == "" {
 		mode = ModeHybrid
 	}
-	cfg := Config{
+
+	var providers []ProviderConfig
+	if key := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); key != "" {
+		baseURL := os.Getenv("OPENROUTER_BASE_URL")
+		models := resolveOpenRouterModels(os.Getenv("OPENROUTER_MODELS"), os.Getenv("OPENROUTER_MODEL"))
+		for _, m := range models {
+			providers = append(providers, ProviderConfig{
+				Name:    "openrouter",
+				APIKey:  key,
+				Model:   m,
+				BaseURL: baseURL,
+			})
+		}
+	}
+	if key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); key != "" {
+		providers = append(providers, ProviderConfig{
+			Name:    "openai",
+			APIKey:  key,
+			Model:   os.Getenv("OPENAI_MODEL"),
+			BaseURL: os.Getenv("OPENAI_BASE_URL"),
+		})
+	}
+	if key := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")); key != "" {
+		providers = append(providers, ProviderConfig{
+			Name:    "anthropic",
+			APIKey:  key,
+			Model:   os.Getenv("ANTHROPIC_MODEL"),
+			BaseURL: os.Getenv("ANTHROPIC_BASE_URL"),
+		})
+	}
+	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
+		providers = append(providers, ProviderConfig{
+			Name:    "gemini",
+			APIKey:  key,
+			Model:   os.Getenv("GEMINI_MODEL"),
+			BaseURL: os.Getenv("GEMINI_BASE_URL"),
+		})
+	}
+	if key := strings.TrimSpace(os.Getenv("LLM_API_KEY")); key != "" && len(providers) == 0 {
+		providers = append(providers, ProviderConfig{
+			Name:    os.Getenv("LLM_PROVIDER"),
+			APIKey:  key,
+			Model:   os.Getenv("LLM_MODEL"),
+			BaseURL: os.Getenv("LLM_BASE_URL"),
+		})
+	}
+
+	return Config{
 		Mode:        mode,
-		Provider:    strings.ToLower(strings.TrimSpace(os.Getenv("LLM_PROVIDER"))),
-		Model:       strings.TrimSpace(os.Getenv("LLM_MODEL")),
-		BaseURL:     strings.TrimSpace(os.Getenv("LLM_BASE_URL")),
-		HTTPTimeout: 5,
+		Providers:   providers,
+		HTTPTimeout: 3,
 	}
-	switch {
-	case os.Getenv("GEMINI_API_KEY") != "":
-		if cfg.Provider == "" {
-			cfg.Provider = "gemini"
+}
+
+// resolveOpenRouterModels returns the ordered OpenRouter cascade list.
+//   - If OPENROUTER_MODELS is set (comma-separated), those models are used in order.
+//   - Otherwise starts with DefaultOpenRouterModels (3 independent labs),
+//     prepending OPENROUTER_MODEL first if specified (deduplicated).
+func resolveOpenRouterModels(modelsEnv, singleEnv string) []string {
+	if strings.TrimSpace(modelsEnv) != "" {
+		var out []string
+		seen := make(map[string]bool)
+		for _, part := range strings.Split(modelsEnv, ",") {
+			m := strings.TrimSpace(part)
+			if m != "" && !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
 		}
-		cfg.APIKey = os.Getenv("GEMINI_API_KEY")
-	case os.Getenv("OPENAI_API_KEY") != "":
-		if cfg.Provider == "" {
-			cfg.Provider = "openai"
+		if len(out) > 0 {
+			return out
 		}
-		cfg.APIKey = os.Getenv("OPENAI_API_KEY")
-	case os.Getenv("GROQ_API_KEY") != "":
-		if cfg.Provider == "" {
-			cfg.Provider = "openai"
-		}
-		if cfg.BaseURL == "" {
-			cfg.BaseURL = "https://api.groq.com/openai/v1"
-		}
-		if cfg.Model == "" {
-			cfg.Model = "llama-3.3-70b-versatile"
-		}
-		cfg.APIKey = os.Getenv("GROQ_API_KEY")
-	case os.Getenv("LLM_API_KEY") != "":
-		if cfg.Provider == "" {
-			cfg.Provider = "openai"
-		}
-		cfg.APIKey = os.Getenv("LLM_API_KEY")
 	}
-	return cfg
+	var out []string
+	seen := make(map[string]bool)
+	if m := strings.TrimSpace(singleEnv); m != "" {
+		seen[m] = true
+		out = append(out, m)
+	}
+	for _, m := range DefaultOpenRouterModels {
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // NewCompiler constructs a hybrid rule compiler.
@@ -76,14 +139,35 @@ func NewCompiler(cfg Config) *Compiler {
 	if mode == "" {
 		mode = ModeHybrid
 	}
+	providers := append([]ProviderConfig(nil), cfg.Providers...)
+	if strings.TrimSpace(cfg.APIKey) != "" {
+		providers = append(providers, ProviderConfig{
+			Name:    cfg.Provider,
+			APIKey:  cfg.APIKey,
+			Model:   cfg.Model,
+			BaseURL: cfg.BaseURL,
+		})
+	}
 	c := &Compiler{
 		mode:  mode,
 		cache: newRuleCache(),
 	}
-	if cfg.APIKey != "" && mode != ModeDeterministic {
-		c.llm = newLLMCompiler(cfg)
+	if len(providers) > 0 && mode != ModeDeterministic {
+		c.llm = newLLMChain(providers, cfg.HTTPTimeout)
 	}
 	return c
+}
+
+// Providers returns the names of configured LLM fallback providers in priority order.
+func (c *Compiler) Providers() []string {
+	if c.llm == nil {
+		return nil
+	}
+	out := make([]string, 0, len(c.llm.providers))
+	for _, p := range c.llm.providers {
+		out = append(out, p.Name+":"+p.Model)
+	}
+	return out
 }
 
 // CompileRuleset compiles every enabled rule of raw in parallel (bounded by
@@ -92,7 +176,7 @@ func (c *Compiler) CompileRuleset(ctx context.Context, raw *RawRuleset) (*domain
 	if raw == nil {
 		return nil, &CompileError{Msg: "ruleset is absent"}
 	}
-	def, err := parseDefault(raw.Default)
+	def, err := ParseDefaultOutcome(raw.Default)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +223,14 @@ func (c *Compiler) CompileRuleset(ctx context.Context, raw *RawRuleset) (*domain
 	}, nil
 }
 
-// CompileRule compiles a single rule using Cache -> LLM (if enabled) -> Deterministic fallback.
+// CompileRule compiles a single rule:
+//   - Always checks the SHA-256 text cache first (sub-microsecond, 100% deterministic).
+//   - ModeHybrid (default): Deterministic parser first; if it fails OR hits an
+//     ambiguous unknown.* catch-all while LLM providers are configured, falls
+//     back through OpenRouter -> OpenAI -> Anthropic Claude -> Gemini.
+//   - ModeLLMFirst: LLM chain first -> deterministic fallback on error/timeout.
+//   - ModeDeterministic: deterministic parser only.
+//   - ModeLLMOnly: LLM chain only.
 func (c *Compiler) CompileRule(ctx context.Context, r RawRule) (domain.CompiledRule, error) {
 	if !r.Enabled {
 		return domain.CompiledRule{ID: r.ID, Priority: r.Priority, Enabled: false}, nil
@@ -162,18 +253,43 @@ func (c *Compiler) CompileRule(ctx context.Context, r RawRule) (domain.CompiledR
 		err  error
 	)
 
-	if c.llm != nil && (c.mode == ModeHybrid || c.mode == ModeLLMOnly) {
+	switch c.mode {
+	case ModeDeterministic:
+		when, out, stop, err = compileDeterministic(r.ID, r.Text)
+
+	case ModeLLMOnly:
+		if c.llm == nil {
+			return domain.CompiledRule{}, &CompileError{RuleID: r.ID, Msg: "no LLM provider configured"}
+		}
 		when, out, stop, err = c.llm.compileRule(ctx, r.Text)
 		if err != nil {
-			slog.Warn("llm rule compilation failed, attempting fallback",
-				"rule_id", r.ID, "err", err)
-			if c.mode == ModeLLMOnly {
-				return domain.CompiledRule{}, &CompileError{RuleID: r.ID, Msg: err.Error()}
+			err = &CompileError{RuleID: r.ID, Msg: err.Error()}
+		}
+
+	case ModeLLMFirst:
+		if c.llm != nil {
+			when, out, stop, err = c.llm.compileRule(ctx, r.Text)
+			if err != nil {
+				slog.Warn("llm compilation failed, falling back to deterministic parser",
+					"rule_id", r.ID, "err", err)
+				when, out, stop, err = compileDeterministic(r.ID, r.Text)
 			}
+		} else {
 			when, out, stop, err = compileDeterministic(r.ID, r.Text)
 		}
-	} else {
+
+	default: // ModeHybrid: Deterministic primary -> Multi-provider LLM fallback chain
 		when, out, stop, err = compileDeterministic(r.ID, r.Text)
+		needLLM := err != nil || hasUnknownFact(when)
+		if needLLM && c.llm != nil {
+			llmWhen, llmOut, llmStop, llmErr := c.llm.compileRule(ctx, r.Text)
+			if llmErr == nil {
+				when, out, stop, err = llmWhen, llmOut, llmStop, nil
+			} else if err != nil {
+				slog.Warn("both deterministic and LLM fallback failed",
+					"rule_id", r.ID, "det_err", err, "llm_err", llmErr)
+			}
+		}
 	}
 
 	if err != nil {
@@ -191,7 +307,23 @@ func (c *Compiler) CompileRule(ctx context.Context, r RawRule) (domain.CompiledR
 	}, nil
 }
 
-func parseDefault(raw json.RawMessage) (domain.Outcome, error) {
+// hasUnknownFact reports whether any leaf in the condition resolved to a
+// catch-all unknown.* fact (which might be either an intentionally undefined
+// concept per RL §1.6 #5 OR an unseen English paraphrase that the LLM fallback
+// chain should double-check).
+func hasUnknownFact(c domain.Condition) bool {
+	for _, f := range c.Facts() {
+		if strings.HasPrefix(f, "unknown.") {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseDefaultOutcome parses a ruleset's default decision/reason block.
+// Exported so SESSION_START 422 recovery (RL §1.8) can initialize the night
+// with an empty ruleset that still preserves rules.default.
+func ParseDefaultOutcome(raw json.RawMessage) (domain.Outcome, error) {
 	var d RawDefault
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &d); err != nil {

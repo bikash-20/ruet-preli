@@ -350,11 +350,12 @@ func TestSyntheticScenarios(t *testing.T) {
 			steps: func() []step {
 				g := newGenerator("SYN-FRAUD")
 				accts := accounts([3]any{"A-1", "C-1", 100000})
+				startEv := g.start(accts, 5, ruleset("R-1", rHold))
 				transfer := g.transfer("A-1", 60000, "NPSB", "X-1")
 				// The verdict must reference the transfer's own seq.
 				ref := transfer["seq"].(int64)
 				return []step{
-					{event: g.start(accts, 5, ruleset("R-1", rHold)),
+					{event: startEv,
 						wantDecision: "ACK"},
 					// 60000 is held: the balance drops to 40000 and the money
 					// does not reach the payee.
@@ -382,10 +383,11 @@ func TestSyntheticScenarios(t *testing.T) {
 			steps: func() []step {
 				g := newGenerator("SYN-LEGIT")
 				accts := accounts([3]any{"A-1", "C-1", 100000})
+				startEv := g.start(accts, 5, ruleset("R-1", rHold))
 				transfer := g.transfer("A-1", 60000, "NPSB", "X-1")
 				ref := transfer["seq"].(int64)
 				return []step{
-					{event: g.start(accts, 5, ruleset("R-1", rHold)),
+					{event: startEv,
 						wantDecision: "ACK"},
 					{event: transfer,
 						wantDecision: "HOLD", wantBalance: 40000},

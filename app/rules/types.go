@@ -1,7 +1,7 @@
 // Package rules compiles Byte City Bank's natural-English rulesets into
-// executable domain.Ruleset ASTs using a hybrid compiler (SHA-256 cache,
-// structured-output LLM with strict AST validation, and a deterministic Go
-// parser fallback).
+// executable domain.Ruleset ASTs using a deterministic-primary compiler backed
+// by a multi-provider LLM fallback chain (OpenRouter -> OpenAI -> Anthropic
+// Claude -> Google Gemini), SHA-256 caching, and strict AST validation.
 package rules
 
 import (
@@ -45,22 +45,41 @@ type RawDefault struct {
 	Reason   string `json:"reason"`
 }
 
-// Mode controls how the hybrid compiler resolves uncached rule texts.
+// Mode controls how the compiler resolves uncached rule texts.
 type Mode string
 
 const (
-	ModeHybrid        Mode = "hybrid"        // LLM if configured, else deterministic; falls back to deterministic on LLM error
-	ModeDeterministic Mode = "deterministic" // pure deterministic Go parser (no network)
-	ModeLLMOnly       Mode = "llm"           // LLM only (returns CompileError on LLM failure)
+	// ModeHybrid runs the deterministic parser first (<1 ms, zero external I/O)
+	// and automatically falls back to the configured LLM provider chain
+	// (OpenRouter -> OpenAI -> Claude -> Gemini) whenever an unseen phrasing
+	// fails deterministic parsing or yields an ambiguous catch-all fact.
+	ModeHybrid Mode = "hybrid"
+	// ModeLLMFirst tries the configured LLM provider chain first and falls back
+	// to the deterministic parser on error/timeout.
+	ModeLLMFirst Mode = "llm_first"
+	// ModeDeterministic disables all network LLM calls.
+	ModeDeterministic Mode = "deterministic"
+	// ModeLLMOnly uses only the LLM provider chain (returns CompileError on failure).
+	ModeLLMOnly Mode = "llm"
 )
+
+// ProviderConfig describes one LLM provider in the fallback chain.
+type ProviderConfig struct {
+	Name    string // "openrouter", "openai", "anthropic", "gemini"
+	APIKey  string
+	Model   string
+	BaseURL string
+}
 
 // Config configures a Compiler instance.
 type Config struct {
 	Mode Mode
-	// LLM settings (auto-populated from environment via ConfigFromEnv).
-	Provider    string // "gemini" or "openai"
+	// Providers is the ordered fallback chain (e.g. OpenRouter -> OpenAI -> Anthropic -> Gemini).
+	Providers []ProviderConfig
+	// Legacy single-provider fields (automatically appended to Providers if APIKey != "").
+	Provider    string
 	APIKey      string
 	Model       string
 	BaseURL     string
-	HTTPTimeout int // seconds per LLM request (default 5)
+	HTTPTimeout int // seconds per provider call (default 4)
 }

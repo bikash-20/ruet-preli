@@ -13,7 +13,7 @@ import (
 )
 
 // practiceFile is the shipped practice night (PS §14).
-const practiceFile = "../../specs/practice/Night_Watch_Night_0.json"
+const practiceFile = "../testdata/Night_Watch_Night_0.json"
 
 // practiceNight is the JSON shape of the practice file.
 type practiceNight struct {

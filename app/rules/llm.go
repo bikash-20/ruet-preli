@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,55 +15,98 @@ import (
 	"nightwatch/domain"
 )
 
-// llmCompiler translates natural-English rules into validated RL §1.1 JSON ASTs
-// using either Google Gemini API or any OpenAI-compatible Chat Completions API.
-type llmCompiler struct {
-	provider string // "gemini" or "openai"
-	apiKey   string
-	model    string
-	baseURL  string
-	client   *http.Client
+// llmChain translates natural-English rules into validated RL §1.1 JSON ASTs
+// across an ordered fallback chain of providers:
+//
+//	OpenRouter -> OpenAI -> Anthropic Claude -> Google Gemini
+//
+// Each provider output is strictly validated against the RL §1.1–§1.5 AST
+// schema and cross-checked against the deterministic RL §1.7 outcome parser.
+type llmChain struct {
+	providers []ProviderConfig
+	client    *http.Client
 
 	promptOnce sync.Once
 	sysPrompt  string
 }
 
-func newLLMCompiler(cfg Config) *llmCompiler {
-	timeout := time.Duration(cfg.HTTPTimeout) * time.Second
+func newLLMChain(providers []ProviderConfig, timeoutSec int) *llmChain {
+	timeout := time.Duration(timeoutSec) * time.Second
 	if timeout <= 0 {
-		timeout = 5 * time.Second
+		timeout = 3 * time.Second
 	}
-	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
-	if provider == "" {
-		provider = "gemini"
+	norm := make([]ProviderConfig, 0, len(providers))
+	for _, p := range providers {
+		if strings.TrimSpace(p.APIKey) == "" {
+			continue
+		}
+		norm = append(norm, normalizeProvider(p))
 	}
-	model := strings.TrimSpace(cfg.Model)
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if provider == "gemini" {
+	if len(norm) == 0 {
+		return nil
+	}
+	// When cascading multiple models/providers, bound each individual hop to
+	// 2500 ms so failover across 2-3 models always stays well inside the 5.5 s
+	// compile budget and 8 s /decide HTTP timeout.
+	if len(norm) > 1 && timeout > 2500*time.Millisecond {
+		timeout = 2500 * time.Millisecond
+	}
+	return &llmChain{
+		providers: norm,
+		client:    &http.Client{Timeout: timeout},
+	}
+}
+
+func normalizeProvider(p ProviderConfig) ProviderConfig {
+	name := strings.ToLower(strings.TrimSpace(p.Name))
+	if name == "" {
+		name = "openai"
+	}
+	model := strings.TrimSpace(p.Model)
+	baseURL := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+
+	switch name {
+	case "openrouter":
 		if model == "" {
-			model = "gemini-2.5-flash"
+			model = DefaultOpenRouterModels[0]
+		}
+		if baseURL == "" {
+			baseURL = "https://openrouter.ai/api/v1"
+		}
+	case "anthropic", "claude":
+		name = "anthropic"
+		if model == "" {
+			model = "claude-haiku-4-5"
+		}
+		if baseURL == "" {
+			baseURL = "https://api.anthropic.com"
+		}
+	case "gemini":
+		if model == "" {
+			model = "gemini-2.5-flash-lite"
 		}
 		if baseURL == "" {
 			baseURL = "https://generativelanguage.googleapis.com"
 		}
-	} else {
+	default: // "openai" or any OpenAI-compatible endpoint
+		name = "openai"
 		if model == "" {
-			model = "gpt-4o-mini"
+			model = "gpt-4.1-mini"
 		}
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
 	}
-	return &llmCompiler{
-		provider: provider,
-		apiKey:   cfg.APIKey,
-		model:    model,
-		baseURL:  baseURL,
-		client:   &http.Client{Timeout: timeout},
+
+	return ProviderConfig{
+		Name:    name,
+		APIKey:  p.APIKey,
+		Model:   model,
+		BaseURL: baseURL,
 	}
 }
 
-func (l *llmCompiler) systemPrompt() string {
+func (l *llmChain) systemPrompt() string {
 	l.promptOnce.Do(func() {
 		var b strings.Builder
 		b.WriteString(`You are the Night Watch Rule Compiler for Byte City Bank.
@@ -179,22 +223,46 @@ Output:
 	return l.sysPrompt
 }
 
-// compileRule calls the configured LLM (with 1 automatic retry on validation
-// error) and cross-checks the outcome against the deterministic outcome parser.
-func (l *llmCompiler) compileRule(ctx context.Context, ruleText string) (domain.Condition, domain.Outcome, bool, error) {
-	// Deterministic outcome anchor (RL §1.7 fixes exact outcome wording).
+// compileRule walks the ordered provider fallback chain until one produces a
+// strictly valid AST.
+func (l *llmChain) compileRule(ctx context.Context, ruleText string) (domain.Condition, domain.Outcome, bool, error) {
 	detOut, detErr := extractOutcome(ruleText)
+	var errs []string
 
-	var lastErr error
+	for _, p := range l.providers {
+		if ctx.Err() != nil {
+			return domain.Condition{}, domain.Outcome{}, false, ctx.Err()
+		}
+		cond, out, stop, err := l.compileWithProvider(ctx, p, ruleText, detOut, detErr)
+		if err == nil {
+			return cond, out, stop, nil
+		}
+		slog.Warn("llm provider failed, trying next fallback",
+			"provider", p.Name, "model", p.Model, "err", err)
+		errs = append(errs, fmt.Sprintf("%s: %v", p.Name, err))
+	}
+
+	return domain.Condition{}, domain.Outcome{}, false, fmt.Errorf("all LLM providers failed (%s)", strings.Join(errs, "; "))
+}
+
+func (l *llmChain) compileWithProvider(
+	ctx context.Context,
+	p ProviderConfig,
+	ruleText string,
+	detOut parsedOutcome,
+	detErr error,
+) (domain.Condition, domain.Outcome, bool, error) {
 	userMsg := "Compile this rule to exact JSON:\n" + ruleText
+	var lastErr error
+
 	for attempt := 0; attempt < 2; attempt++ {
 		if ctx.Err() != nil {
 			return domain.Condition{}, domain.Outcome{}, false, ctx.Err()
 		}
-		rawResp, err := l.call(ctx, userMsg)
+		rawResp, err := l.callProvider(ctx, p, userMsg)
 		if err != nil {
-			lastErr = err
-			continue
+			// Network / HTTP / quota error: move immediately to the next provider in the chain.
+			return domain.Condition{}, domain.Outcome{}, false, err
 		}
 		cond, out, stop, err := parseAndValidateWireRule([]byte(rawResp))
 		if err != nil {
@@ -202,11 +270,10 @@ func (l *llmCompiler) compileRule(ctx context.Context, ruleText string) (domain.
 			userMsg = fmt.Sprintf("Previous JSON failed validation (%s). Fix it and output ONLY valid JSON for:\n%s", err.Error(), ruleText)
 			continue
 		}
-		// Cross-check outcome against RL §1.7 deterministic extractor if it succeeded.
+		// RL §1.7 guarantees exact outcome words; anchor decision/reason/freeze/stop.
 		if detErr == nil {
 			if out.Decision != detOut.Outcome.Decision || out.Reason != detOut.Outcome.Reason ||
 				out.Freeze != detOut.Outcome.Freeze || stop != detOut.Stop {
-				// RL §1.7 guarantees exact outcome words, so deterministic outcome is authoritative.
 				out = detOut.Outcome
 				stop = detOut.Stop
 			}
@@ -216,15 +283,128 @@ func (l *llmCompiler) compileRule(ctx context.Context, ruleText string) (domain.
 	return domain.Condition{}, domain.Outcome{}, false, lastErr
 }
 
-func (l *llmCompiler) call(ctx context.Context, userPrompt string) (string, error) {
-	if l.provider == "gemini" {
-		return l.callGemini(ctx, userPrompt)
+func (l *llmChain) callProvider(ctx context.Context, p ProviderConfig, userPrompt string) (string, error) {
+	switch p.Name {
+	case "gemini":
+		return l.callGemini(ctx, p, userPrompt)
+	case "anthropic":
+		return l.callAnthropic(ctx, p, userPrompt)
+	default: // "openrouter", "openai"
+		return l.callOpenAICompat(ctx, p, userPrompt)
 	}
-	return l.callOpenAI(ctx, userPrompt)
 }
 
-func (l *llmCompiler) callGemini(ctx context.Context, userPrompt string) (string, error) {
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", l.baseURL, l.model, l.apiKey)
+func (l *llmChain) callOpenAICompat(ctx context.Context, p ProviderConfig, userPrompt string) (string, error) {
+	endpoint := p.BaseURL + "/chat/completions"
+	payload := map[string]any{
+		"model":       p.Model,
+		"max_tokens":  1024,
+		"temperature": 0,
+		"response_format": map[string]string{
+			"type": "json_object",
+		},
+		"messages": []map[string]string{
+			{"role": "system", "content": l.systemPrompt()},
+			{"role": "user", "content": userPrompt},
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	if p.Name == "openrouter" {
+		req.Header.Set("HTTP-Referer", "https://night-watch-oj1s.onrender.com")
+		req.Header.Set("X-Title", "Night Watch Rule Compiler")
+	}
+
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s HTTP %d: %s", p.Name, resp.StatusCode, string(respBytes))
+	}
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return "", fmt.Errorf("decode %s response: %w", p.Name, err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("empty %s choices", p.Name)
+	}
+	return parsed.Choices[0].Message.Content, nil
+}
+
+func (l *llmChain) callAnthropic(ctx context.Context, p ProviderConfig, userPrompt string) (string, error) {
+	endpoint := p.BaseURL + "/v1/messages"
+	payload := map[string]any{
+		"model":       p.Model,
+		"max_tokens":  1024,
+		"temperature": 0,
+		"system":      l.systemPrompt(),
+		"messages": []map[string]string{
+			{"role": "user", "content": userPrompt},
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", p.APIKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("anthropic HTTP %d: %s", resp.StatusCode, string(respBytes))
+	}
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return "", fmt.Errorf("decode anthropic response: %w", err)
+	}
+	for _, blk := range parsed.Content {
+		if blk.Type == "text" && strings.TrimSpace(blk.Text) != "" {
+			return blk.Text, nil
+		}
+	}
+	return "", fmt.Errorf("empty anthropic content")
+}
+
+func (l *llmChain) callGemini(ctx context.Context, p ProviderConfig, userPrompt string) (string, error) {
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", p.BaseURL, p.Model, p.APIKey)
 	payload := map[string]any{
 		"systemInstruction": map[string]any{
 			"parts": []map[string]string{{"text": l.systemPrompt()}},
@@ -278,56 +458,4 @@ func (l *llmCompiler) callGemini(ctx context.Context, userPrompt string) (string
 		return "", fmt.Errorf("empty gemini candidates")
 	}
 	return parsed.Candidates[0].Content.Parts[0].Text, nil
-}
-
-func (l *llmCompiler) callOpenAI(ctx context.Context, userPrompt string) (string, error) {
-	endpoint := l.baseURL + "/chat/completions"
-	payload := map[string]any{
-		"model":       l.model,
-		"temperature": 0,
-		"response_format": map[string]string{
-			"type": "json_object",
-		},
-		"messages": []map[string]string{
-			{"role": "system", "content": l.systemPrompt()},
-			{"role": "user", "content": userPrompt},
-		},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+l.apiKey)
-
-	resp, err := l.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("openai HTTP %d: %s", resp.StatusCode, string(respBytes))
-	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return "", fmt.Errorf("decode openai response: %w", err)
-	}
-	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("empty openai choices")
-	}
-	return parsed.Choices[0].Message.Content, nil
 }

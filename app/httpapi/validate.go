@@ -1,13 +1,13 @@
-// Package httpapi is the HTTP boundary of the service: it parses, validates,
-// orders, dispatches and answers.
-//
-// The two routes are fixed by PS §5: GET /health and POST /decide.
+// Package httpapi is the HTTP boundary of Night Watch: it parses, validates,
+// sequences, dispatches, and renders responses for GET /health and POST /decide.
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"nightwatch/domain"
@@ -28,12 +28,10 @@ const (
 	ErrCompilationFail ErrorCode = "COMPILATION_FAILED"
 )
 
-// errorResponse is the body of every error reply (PS §8.4).
 type errorResponse struct {
 	Error ErrorCode `json:"error"`
 }
 
-// apiError is an error carrying the HTTP status and the code.
 type apiError struct {
 	Status int
 	Code   ErrorCode
@@ -41,80 +39,143 @@ type apiError struct {
 
 func (e *apiError) Error() string { return string(e.Code) }
 
-// errf builds an apiError.
 func errf(status int, code ErrorCode) *apiError {
 	return &apiError{Status: status, Code: code}
 }
 
-// envelope is the part of every event (PS §7.2).
 type envelope struct {
-	SessionID  string `json:"session_id"`
-	Seq        *int64 `json:"seq"`
-	Type       string `json:"type"`
-	TS         string `json:"ts"`
-	ReceivedAt string `json:"received_at"`
+	SessionID  string
+	Seq        int64
+	Type       string
+	TS         string
+	ReceivedAt string
 }
 
-// decoded is a parsed request: the envelope plus the raw tree.
 type decoded struct {
-	Env envelope
-	Raw map[string]json.RawMessage
-	// Tree is the decoded body as a generic JSON value, for the payload
-	// fingerprint.
-	Tree any
-	// Body is the original bytes.
+	Env  envelope
+	Raw  map[string]json.RawMessage
+	Tree any // decoded with json.Decoder.UseNumber() for exact canonical hashing
 	Body []byte
 }
 
-// decode parses the request body into the envelope and the raw tree.
-//
-// PS §8.4: a body that is not valid JSON, or not a JSON object, is
-// MALFORMED_JSON.
+// decode parses the request body into a JSON object (PS §8.4 MALFORMED_JSON)
+// and extracts the generic JSON tree with exact number precision.
 func decode(body []byte) (*decoded, *apiError) {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
 		return nil, errf(http.StatusBadRequest, ErrMalformedJSON)
 	}
-	if raw == nil {
-		return nil, errf(http.StatusBadRequest, ErrMalformedJSON)
-	}
-	var env envelope
-	if err := json.Unmarshal(body, &env); err != nil {
-		return nil, errf(http.StatusBadRequest, ErrMalformedJSON)
-	}
+
 	var tree any
-	if err := json.Unmarshal(body, &tree); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&tree); err != nil {
 		return nil, errf(http.StatusBadRequest, ErrMalformedJSON)
 	}
-	return &decoded{Env: env, Raw: raw, Tree: tree, Body: body}, nil
+
+	return &decoded{Raw: raw, Tree: tree, Body: body}, nil
 }
 
-// validateEnvelope checks the envelope fields (PS §7.2).
-//
-// A.6 order: body parses -> envelope fields present -> type known.
+// validateEnvelope checks required envelope fields (PS §7.2):
+//   - absent or explicit null -> 400 MISSING_FIELD
+//   - wrong JSON type, seq <= 0, or non-integer seq -> 400 INVALID_FIELD
 func (d *decoded) validateEnvelope() *apiError {
-	if d.Env.SessionID == "" {
-		return errf(http.StatusBadRequest, ErrMissingField)
+	// session_id (non-empty string)
+	sid, apiErr := requireStringField(d.Raw, "session_id")
+	if apiErr != nil {
+		return apiErr
 	}
-	if d.Env.Seq == nil {
-		return errf(http.StatusBadRequest, ErrMissingField)
+	if sid == "" {
+		return errf(http.StatusBadRequest, ErrInvalidField)
 	}
-	if d.Env.Type == "" {
-		return errf(http.StatusBadRequest, ErrMissingField)
+	d.Env.SessionID = sid
+
+	// seq (positive integer)
+	seq, apiErr := requireIntField(d.Raw, "seq")
+	if apiErr != nil {
+		return apiErr
 	}
-	if d.Env.TS == "" {
-		return errf(http.StatusBadRequest, ErrMissingField)
+	if seq <= 0 {
+		return errf(http.StatusBadRequest, ErrInvalidField)
 	}
-	if d.Env.ReceivedAt == "" {
-		return errf(http.StatusBadRequest, ErrMissingField)
+	d.Env.Seq = seq
+
+	// type (string)
+	evType, apiErr := requireStringField(d.Raw, "type")
+	if apiErr != nil {
+		return apiErr
 	}
+	if evType == "" {
+		return errf(http.StatusBadRequest, ErrInvalidField)
+	}
+	d.Env.Type = evType
+
+	// ts (string)
+	ts, apiErr := requireStringField(d.Raw, "ts")
+	if apiErr != nil {
+		return apiErr
+	}
+	d.Env.TS = ts
+
+	// received_at (string)
+	recAt, apiErr := requireStringField(d.Raw, "received_at")
+	if apiErr != nil {
+		return apiErr
+	}
+	d.Env.ReceivedAt = recAt
+
 	return nil
 }
 
-// parseTS parses a Bangladesh-time timestamp (PS §7.2).
-//
-// Timestamps arrive as YYYY-MM-DDTHH:MM:SS+06:00: whole seconds, always with
-// the +06:00 offset. A malformed timestamp is INVALID_FIELD.
+func requireStringField(obj map[string]json.RawMessage, key string) (string, *apiError) {
+	raw, ok := obj[key]
+	if !ok || isJSONNull(raw) {
+		return "", errf(http.StatusBadRequest, ErrMissingField)
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", errf(http.StatusBadRequest, ErrInvalidField)
+	}
+	return s, nil
+}
+
+func requireIntField(obj map[string]json.RawMessage, key string) (int64, *apiError) {
+	raw, ok := obj[key]
+	if !ok || isJSONNull(raw) {
+		return 0, errf(http.StatusBadRequest, ErrMissingField)
+	}
+	v := domain.FromJSON(raw)
+	if v.Kind() != domain.KindInt {
+		return 0, errf(http.StatusBadRequest, ErrInvalidField)
+	}
+	return v.Int(), nil
+}
+
+func requireBoolField(obj map[string]json.RawMessage, key string) (bool, *apiError) {
+	raw, ok := obj[key]
+	if !ok || isJSONNull(raw) {
+		return false, errf(http.StatusBadRequest, ErrMissingField)
+	}
+	var b bool
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return false, errf(http.StatusBadRequest, ErrInvalidField)
+	}
+	return b, nil
+}
+
+func requireObjectField(obj map[string]json.RawMessage, key string) (map[string]json.RawMessage, *apiError) {
+	raw, ok := obj[key]
+	if !ok || isJSONNull(raw) {
+		return nil, errf(http.StatusBadRequest, ErrMissingField)
+	}
+	var sub map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &sub); err != nil || sub == nil {
+		return nil, errf(http.StatusBadRequest, ErrInvalidField)
+	}
+	return sub, nil
+}
+
+// parseTS parses an RFC3339 timestamp (PS §7.2: YYYY-MM-DDTHH:MM:SS+06:00).
 func parseTS(s string) (time.Time, *apiError) {
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
@@ -123,7 +184,6 @@ func parseTS(s string) (time.Time, *apiError) {
 	return t, nil
 }
 
-// knownType reports whether the type is one of the fifteen event types.
 func knownType(t string) bool {
 	for _, x := range domain.AllEventTypes {
 		if string(x) == t {
@@ -133,9 +193,7 @@ func knownType(t string) bool {
 	return false
 }
 
-// requiredFields lists the fields each event type must carry (PS §7.3).
-//
-// "Every listed field is required, except memo, which may be absent or null."
+// requiredFields lists the top-level fields required per event type (PS §7.3).
 var requiredFields = map[domain.EventType][]string{
 	domain.EvAnalystVerdict: {"ref_seq", "verdict"},
 	domain.EvBeneficiaryAdd: {"customer", "beneficiary"},
@@ -154,98 +212,286 @@ var requiredFields = map[domain.EventType][]string{
 	domain.EvRulesUpdate:    {"rules"},
 }
 
-// checkRequired verifies that every required field of the type is present and
-// not null (PS §8.4: MISSING_FIELD when "absent, or present with the value
-// null").
+// checkRequired verifies every required top-level field (and required nested
+// keys of customer/counterparty/beneficiary/merchant) is present and non-null.
 func checkRequired(d *decoded, t domain.EventType) *apiError {
 	for _, f := range requiredFields[t] {
 		raw, ok := d.Raw[f]
-		if !ok {
-			return errf(http.StatusBadRequest, ErrMissingField)
-		}
-		if isJSONNull(raw) {
+		if !ok || isJSONNull(raw) {
 			return errf(http.StatusBadRequest, ErrMissingField)
 		}
 	}
+
+	// Validate nested object required keys.
+	if hasField(requiredFields[t], "customer") {
+		cust, apiErr := requireObjectField(d.Raw, "customer")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"id", "segment", "age_band", "account_age_days", "last_active_days", "avg_monthly_out", "home_geo"} {
+			if raw, ok := cust[k]; !ok || isJSONNull(raw) {
+				return errf(http.StatusBadRequest, ErrMissingField)
+			}
+		}
+	}
+
+	if t == domain.EvTransfer {
+		cp, apiErr := requireObjectField(d.Raw, "counterparty")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"account_id", "bank", "name"} {
+			if raw, ok := cp[k]; !ok || isJSONNull(raw) {
+				return errf(http.StatusBadRequest, ErrMissingField)
+			}
+		}
+		// PS §7.6: counterparty.first_seen key itself is required (value may be null).
+		if _, ok := cp["first_seen"]; !ok {
+			return errf(http.StatusBadRequest, ErrMissingField)
+		}
+	}
+
+	if t == domain.EvBeneficiaryAdd {
+		ben, apiErr := requireObjectField(d.Raw, "beneficiary")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"account_id", "bank", "name"} {
+			if raw, ok := ben[k]; !ok || isJSONNull(raw) {
+				return errf(http.StatusBadRequest, ErrMissingField)
+			}
+		}
+	}
+
+	if t == domain.EvCardTxn {
+		mer, apiErr := requireObjectField(d.Raw, "merchant")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"id", "category", "country"} {
+			if raw, ok := mer[k]; !ok || isJSONNull(raw) {
+				return errf(http.StatusBadRequest, ErrMissingField)
+			}
+		}
+	}
+
 	return nil
 }
 
-// isJSONNull reports whether a raw JSON value is null.
-func isJSONNull(raw json.RawMessage) bool {
-	trimmed := string(raw)
-	for len(trimmed) > 0 && (trimmed[0] == ' ' || trimmed[0] == '\n' || trimmed[0] == '\t' || trimmed[0] == '\r') {
-		trimmed = trimmed[1:]
+func hasField(fields []string, target string) bool {
+	for _, f := range fields {
+		if f == target {
+			return true
+		}
 	}
-	return trimmed == "null"
+	return false
 }
 
-// checkValues validates the field values of an event (PS §8.4 INVALID_FIELD).
-//
-// A.6 order: field values valid comes after type-specific fields are present.
+func isJSONNull(raw json.RawMessage) bool {
+	return strings.TrimSpace(string(raw)) == "null"
+}
+
+// checkValues validates data types, enums, and value bounds (PS §7.4–7.6, §8.4).
 func checkValues(d *decoded, t domain.EventType, ev *domain.Event) *apiError {
+	// Money events: positive whole-Taka amount + string account_id.
 	switch t {
 	case domain.EvTransfer, domain.EvMFSCashout, domain.EvBillPay, domain.EvCardTxn,
 		domain.EvSalaryCredit, domain.EvRemittanceIn:
-		amt, ok := ev.PathInt("event.amount")
-		if !ok {
-			return errf(http.StatusBadRequest, ErrInvalidField)
+		if _, apiErr := requireStringField(d.Raw, "account_id"); apiErr != nil {
+			return apiErr
+		}
+		amt, apiErr := requireIntField(d.Raw, "amount")
+		if apiErr != nil {
+			return apiErr
 		}
 		if amt <= 0 {
 			return errf(http.StatusBadRequest, ErrInvalidField)
 		}
 	}
 
-	if t == domain.EvTransfer {
-		rail, ok := ev.PathString("event.rail")
-		if !ok {
+	// Optional memo on TRANSFER and MFS_CASHOUT: may be absent or null, else string.
+	if t == domain.EvTransfer || t == domain.EvMFSCashout {
+		if rawMemo, ok := d.Raw["memo"]; ok && !isJSONNull(rawMemo) {
+			var s string
+			if err := json.Unmarshal(rawMemo, &s); err != nil {
+				return errf(http.StatusBadRequest, ErrInvalidField)
+			}
+		}
+	}
+
+	// Customer block value types & enums.
+	if hasField(requiredFields[t], "customer") {
+		cust, apiErr := requireObjectField(d.Raw, "customer")
+		if apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireStringField(cust, "id"); apiErr != nil {
+			return apiErr
+		}
+		seg, apiErr := requireStringField(cust, "segment")
+		if apiErr != nil {
+			return apiErr
+		}
+		switch seg {
+		case "STUDENT", "SALARIED", "BUSINESS", "ELDERLY", "EXPAT_FAMILY", "GENERAL":
+		default:
 			return errf(http.StatusBadRequest, ErrInvalidField)
+		}
+		band, apiErr := requireStringField(cust, "age_band")
+		if apiErr != nil {
+			return apiErr
+		}
+		switch band {
+		case "18-25", "26-35", "36-45", "46-59", "60+":
+		default:
+			return errf(http.StatusBadRequest, ErrInvalidField)
+		}
+		if v, apiErr := requireIntField(cust, "account_age_days"); apiErr != nil || v < 0 {
+			return errf(http.StatusBadRequest, ErrInvalidField)
+		}
+		if v, apiErr := requireIntField(cust, "last_active_days"); apiErr != nil || v < 0 {
+			return errf(http.StatusBadRequest, ErrInvalidField)
+		}
+		if v, apiErr := requireIntField(cust, "avg_monthly_out"); apiErr != nil || v < 0 {
+			return errf(http.StatusBadRequest, ErrInvalidField)
+		}
+		if _, apiErr := requireStringField(cust, "home_geo"); apiErr != nil {
+			return apiErr
+		}
+	}
+
+	switch t {
+	case domain.EvTransfer:
+		rail, apiErr := requireStringField(d.Raw, "rail")
+		if apiErr != nil {
+			return apiErr
 		}
 		switch rail {
 		case "NPSB", "BEFTN", "RTGS", "INTERNAL":
 		default:
 			return errf(http.StatusBadRequest, ErrInvalidField)
 		}
-	}
+		if _, apiErr := requireStringField(d.Raw, "device_id"); apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireStringField(d.Raw, "geo"); apiErr != nil {
+			return apiErr
+		}
+		cp, apiErr := requireObjectField(d.Raw, "counterparty")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"account_id", "bank", "name"} {
+			if _, apiErr := requireStringField(cp, k); apiErr != nil {
+				return apiErr
+			}
+		}
+		if rawFS := cp["first_seen"]; !isJSONNull(rawFS) {
+			var fs string
+			if err := json.Unmarshal(rawFS, &fs); err != nil {
+				return errf(http.StatusBadRequest, ErrInvalidField)
+			}
+			if _, err := time.Parse("2006-01-02", fs); err != nil {
+				return errf(http.StatusBadRequest, ErrInvalidField)
+			}
+		}
 
-	if t == domain.EvCardTxn {
-		mode, ok := ev.PathString("event.entry_mode")
-		if !ok {
-			return errf(http.StatusBadRequest, ErrInvalidField)
+	case domain.EvMFSCashout:
+		if _, apiErr := requireStringField(d.Raw, "agent_id"); apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireStringField(d.Raw, "geo"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvCardTxn:
+		if _, apiErr := requireStringField(d.Raw, "card_id"); apiErr != nil {
+			return apiErr
+		}
+		mode, apiErr := requireStringField(d.Raw, "entry_mode")
+		if apiErr != nil {
+			return apiErr
 		}
 		switch mode {
 		case "ONLINE", "POS":
 		default:
 			return errf(http.StatusBadRequest, ErrInvalidField)
 		}
-	}
+		mer, apiErr := requireObjectField(d.Raw, "merchant")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"id", "category", "country"} {
+			if _, apiErr := requireStringField(mer, k); apiErr != nil {
+				return apiErr
+			}
+		}
 
-	if t == domain.EvAnalystVerdict {
-		v, ok := ev.PathString("event.verdict")
-		if !ok {
-			return errf(http.StatusBadRequest, ErrInvalidField)
+	case domain.EvBillPay:
+		if _, apiErr := requireStringField(d.Raw, "biller_category"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvSalaryCredit:
+		if _, apiErr := requireStringField(d.Raw, "source"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvRemittanceIn:
+		if _, apiErr := requireStringField(d.Raw, "source_country"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvLogin:
+		if _, apiErr := requireStringField(d.Raw, "device_id"); apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireStringField(d.Raw, "geo"); apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireBoolField(d.Raw, "success"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvDeviceChange:
+		if _, apiErr := requireStringField(d.Raw, "old_device_id"); apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireStringField(d.Raw, "new_device_id"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvPasswordReset:
+		if _, apiErr := requireStringField(d.Raw, "device_id"); apiErr != nil {
+			return apiErr
+		}
+		if _, apiErr := requireStringField(d.Raw, "method"); apiErr != nil {
+			return apiErr
+		}
+
+	case domain.EvBeneficiaryAdd:
+		ben, apiErr := requireObjectField(d.Raw, "beneficiary")
+		if apiErr != nil {
+			return apiErr
+		}
+		for _, k := range []string{"account_id", "bank", "name"} {
+			if _, apiErr := requireStringField(ben, k); apiErr != nil {
+				return apiErr
+			}
+		}
+
+	case domain.EvAnalystVerdict:
+		v, apiErr := requireStringField(d.Raw, "verdict")
+		if apiErr != nil {
+			return apiErr
 		}
 		switch v {
 		case "FRAUD", "LEGIT":
 		default:
 			return errf(http.StatusBadRequest, ErrInvalidField)
 		}
-		if _, ok := ev.PathInt("event.ref_seq"); !ok {
-			return errf(http.StatusBadRequest, ErrInvalidField)
-		}
-	}
-
-	// customer.segment and customer.age_band are enums (PS §7.5).
-	if seg, ok := ev.PathString("event.customer.segment"); ok {
-		switch seg {
-		case "STUDENT", "SALARIED", "BUSINESS", "ELDERLY", "EXPAT_FAMILY", "GENERAL":
-		default:
-			return errf(http.StatusBadRequest, ErrInvalidField)
-		}
-	}
-	if band, ok := ev.PathString("event.customer.age_band"); ok {
-		switch band {
-		case "18-25", "26-35", "36-45", "46-59", "60+":
-		default:
+		refSeq, apiErr := requireIntField(d.Raw, "ref_seq")
+		if apiErr != nil || refSeq <= 0 {
 			return errf(http.StatusBadRequest, ErrInvalidField)
 		}
 	}
@@ -253,7 +499,6 @@ func checkValues(d *decoded, t domain.EventType, ev *domain.Event) *apiError {
 	return nil
 }
 
-// errText renders an apiError for logs.
 func errText(e *apiError) string {
 	return fmt.Sprintf("%d %s", e.Status, e.Code)
 }

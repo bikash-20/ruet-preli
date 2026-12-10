@@ -8,10 +8,7 @@ import (
 	"nightwatch/session"
 )
 
-// wireResponse is the JSON shape of a successful reply (PS §8.1).
-//
-// The field order matches the spec's example so a human reading the raw body
-// sees the same shape the spec shows.
+// wireResponse is the exact JSON shape of a PS §8.1 reply.
 type wireResponse struct {
 	Decision     string           `json:"decision"`
 	ReasonCodes  []string         `json:"reason_codes"`
@@ -22,9 +19,7 @@ type wireResponse struct {
 	Explanation  string           `json:"explanation,omitempty"`
 }
 
-// renderResponse turns a session response into the JSON body we return.
-//
-// A 422 has no body beyond the error code (PS §5.1: 422 COMPILATION_FAILED).
+// renderResponse turns a session response into its wire JSON body.
 func renderResponse(resp *session.Response) []byte {
 	if resp.Status == 422 {
 		var buf bytes.Buffer
@@ -34,17 +29,15 @@ func renderResponse(resp *session.Response) []byte {
 
 	out := wireResponse{
 		Decision:     string(resp.Decision),
-		ReasonCodes:  []string{},
-		MatchedRules: []string{},
+		ReasonCodes:  make([]string, 0, len(resp.ReasonCodes)),
+		MatchedRules: make([]string, 0, len(resp.MatchedRules)),
 		Actions:      []session.Action{},
 		Explanation:  resp.Explanation,
 	}
 	for _, r := range resp.ReasonCodes {
 		out.ReasonCodes = append(out.ReasonCodes, string(r))
 	}
-	for _, id := range resp.MatchedRules {
-		out.MatchedRules = append(out.MatchedRules, id)
-	}
+	out.MatchedRules = append(out.MatchedRules, resp.MatchedRules...)
 	if resp.Actions != nil {
 		out.Actions = resp.Actions
 	}
@@ -67,10 +60,7 @@ func renderResponse(resp *session.Response) []byte {
 	return buf.Bytes()
 }
 
-// factValue renders a fact value for the response.
-//
-// PS §8.2: "with null for a missing value". A missing fact is null; a present
-// fact keeps its JSON type.
+// factValue renders a domain.Value cleanly for JSON serialization (PS §8.2).
 func factValue(v domain.Value) any {
 	switch v.Kind() {
 	case domain.KindMissing, domain.KindNull:
@@ -82,7 +72,12 @@ func factValue(v domain.Value) any {
 	case domain.KindString:
 		return v.Str()
 	case domain.KindArray:
-		return v.Arr()
+		elems := v.Arr()
+		out := make([]any, len(elems))
+		for i, e := range elems {
+			out[i] = factValue(e)
+		}
+		return out
 	}
 	return nil
 }
