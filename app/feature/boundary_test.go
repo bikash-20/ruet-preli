@@ -214,3 +214,33 @@ func Test64BitSumOverflowSafety(t *testing.T) {
 		t.Fatalf("f.out_sum_30m_inc 64-bit = %v, want 12000000000", got)
 	}
 }
+
+// TestExactIncludeCurrentFeatureSet pins the exact 6 RL §2 features whose table
+// definitions state "The current event also counts if it qualifies" (Pages 11–15).
+func TestExactIncludeCurrentFeatureSet(t *testing.T) {
+	wantInclude := map[string]bool{
+		"f.agents_90m":        true,
+		"f.card_max_120m":     true,
+		"f.cp_senders_30m":    true,
+		"f.out_sum_30m_inc":   true,
+		"f.senders_15m":       true,
+		"f.senders_to_cp_60m": true,
+	}
+	specs := domain.AllFeatureSpecs()
+	if len(specs) != 49 {
+		t.Fatalf("feature spec count = %d, want 49", len(specs))
+	}
+	gotCount := 0
+	for _, s := range specs {
+		if s.IncludeCurrent {
+			gotCount++
+		}
+		if s.IncludeCurrent != wantInclude[s.Name] {
+			t.Errorf("feature %s: IncludeCurrent=%v, want %v (RL §2 PDF p.11-15)",
+				s.Name, s.IncludeCurrent, wantInclude[s.Name])
+		}
+	}
+	if gotCount != len(wantInclude) {
+		t.Fatalf("IncludeCurrent count = %d, want %d", gotCount, len(wantInclude))
+	}
+}

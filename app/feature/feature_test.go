@@ -153,10 +153,10 @@ func TestIncludeCurrentAndBoundaryAndLatestNull(t *testing.T) {
 		"counterparty": map[string]any{"account_id": "X-1", "first_seen": nil},
 	})
 
-	// RL §2 / Appendix A.4: f.payers_60m, f.senders_15m and f.senders_to_cp_60m
-	// all include the current event. So all three see A-1, A-2 and A-3.
-	if got := ComputeFeature("f.payers_60m", h, cur); !got.Equal(domain.Int(3)) {
-		t.Fatalf("f.payers_60m = %v, want 3", got)
+	// RL §2 p.14: f.payers_60m excludes the current event (sees A-1, A-2 = 2),
+	// while f.senders_to_cp_60m includes it (sees A-1, A-2, A-3 = 3).
+	if got := ComputeFeature("f.payers_60m", h, cur); !got.Equal(domain.Int(2)) {
+		t.Fatalf("f.payers_60m = %v, want 2", got)
 	}
 	if got := ComputeFeature("f.senders_to_cp_60m", h, cur); !got.Equal(domain.Int(3)) {
 		t.Fatalf("f.senders_to_cp_60m = %v, want 3", got)

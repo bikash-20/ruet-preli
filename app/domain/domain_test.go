@@ -187,18 +187,18 @@ func TestFeatureTableCompleteness(t *testing.T) {
 			incCount++
 		}
 	}
-	// RL §2 and Appendix A.4 list exactly seven features whose count
+	// RL §2 (PDF pages 11–15) lists exactly six features whose computation
 	// includes the current event: f.agents_90m, f.card_max_120m,
-	// f.cp_senders_30m, f.out_sum_30m_inc, f.payers_60m, f.senders_15m and
-	// f.senders_to_cp_60m.
-	if incCount != 7 {
-		t.Fatalf("expected exactly 7 IncludeCurrent features per RL §2, got %d", incCount)
+	// f.cp_senders_30m, f.out_sum_30m_inc, f.senders_15m, and
+	// f.senders_to_cp_60m. f.payers_60m explicitly excludes the current event.
+	if incCount != 6 {
+		t.Fatalf("expected exactly 6 IncludeCurrent features per RL §2, got %d", incCount)
 	}
 	if s, _ := FeatureSpecFor("f.agents_90m"); !s.IncludeCurrent {
 		t.Fatal("f.agents_90m must have IncludeCurrent=true")
 	}
-	// RL §2: "The current event also counts if it qualifies."
-	if s, _ := FeatureSpecFor("f.payers_60m"); !s.IncludeCurrent {
-		t.Fatal("f.payers_60m must have IncludeCurrent=true")
+	// RL §2 p.14: "The current event does not count."
+	if s, _ := FeatureSpecFor("f.payers_60m"); s.IncludeCurrent {
+		t.Fatal("f.payers_60m must have IncludeCurrent=false")
 	}
 }

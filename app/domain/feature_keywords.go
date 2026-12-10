@@ -312,8 +312,8 @@ var featureSpecs = []FeatureSpec{
 	{
 		Name: "f.payers_60m", EventTypes: []EventType{EvTransfer},
 		GroupKey: "event.counterparty.account_id", WindowMinutes: 60, Agg: AggDistinct, TargetField: "event.account_id",
-		IncludeCurrent: true, EmptyIsNull: false,
-		Description: "Distinct event.account_id count among TRANSFER to same counterparty.account_id in 60m window (includes current). 0 if none.",
+		IncludeCurrent: false, EmptyIsNull: false,
+		Description: "Distinct event.account_id count among earlier TRANSFER to same counterparty.account_id in 60m window (excludes current). 0 if none.",
 	},
 	{
 		Name: "f.senders_15m", EventTypes: []EventType{EvTransfer},
