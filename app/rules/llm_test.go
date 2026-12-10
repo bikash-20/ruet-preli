@@ -157,25 +157,28 @@ func TestMultiProviderFallbackChain(t *testing.T) {
 }
 
 // TestOpenRouterFreeToPaidCascade verifies that setting a single
-// OPENROUTER_API_KEY automatically expands into the 6-model Free-first ->
-// Paid-backup cascade (Nemotron:free -> Gemma:free -> openrouter/free ->
-// Claude Haiku -> GPT-4.1 Mini -> Gemini Flash Lite) and seamlessly fails over
-// from free models to paid models when free tiers are rate-limited.
+// OPENROUTER_API_KEY automatically expands into the 7-model Free-first ->
+// Paid-backup cascade (4 free models raced in parallel -> 3 paid backups)
+// and seamlessly fails over from free models to paid models when all free
+// tiers are rate-limited.
 func TestOpenRouterFreeToPaidCascade(t *testing.T) {
-	var seenModels []string
+	var paidHits atomic.Int32
+	var freeHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Model string `json:"model"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		seenModels = append(seenModels, req.Model)
 
 		switch req.Model {
 		case "nvidia/nemotron-3.5-super-vl:free",
-			"google/gemma-4-26b-a4b-it:free",
+			"meta/muse-ember-1.1:free",
+			"recursive/flint-v1.1:free",
 			"openrouter/free":
+			freeHits.Add(1)
 			http.Error(w, "free tier rate limited", http.StatusTooManyRequests)
-		case "anthropic/claude-haiku-4.5":
+		case "google/gemini-2.5-flash-lite":
+			paidHits.Add(1)
 			// Also test prose-wrapped JSON extraction.
 			resp := map[string]any{
 				"choices": []map[string]any{
@@ -205,8 +208,8 @@ func TestOpenRouterFreeToPaidCascade(t *testing.T) {
 	cfg := ConfigFromEnv()
 	comp := NewCompiler(cfg)
 	gotProviders := comp.Providers()
-	if len(gotProviders) != 6 {
-		t.Fatalf("expected 6 OpenRouter cascade models (3 free + 3 paid), got %v", gotProviders)
+	if len(gotProviders) != 7 {
+		t.Fatalf("expected 7 OpenRouter cascade models (4 free + 3 paid), got %v", gotProviders)
 	}
 
 	unseen := "When tiny probing card swipes happen three times quickly, decline it as card testing and freeze the account, and don't check any further rules."
@@ -217,18 +220,7 @@ func TestOpenRouterFreeToPaidCascade(t *testing.T) {
 	if cr.When.Fact != "f.small_card_10m" || !cr.When.Value.Equal(domain.Int(3)) {
 		t.Fatalf("unexpected AST: %s", DescribeCondition(cr.When))
 	}
-	wantOrder := []string{
-		"nvidia/nemotron-3.5-super-vl:free",
-		"google/gemma-4-26b-a4b-it:free",
-		"openrouter/free",
-		"anthropic/claude-haiku-4.5",
-	}
-	if len(seenModels) != len(wantOrder) {
-		t.Fatalf("unexpected failover sequence: got %v, want %v", seenModels, wantOrder)
-	}
-	for i := range wantOrder {
-		if seenModels[i] != wantOrder[i] {
-			t.Fatalf("hop %d = %q, want %q", i, seenModels[i], wantOrder[i])
-		}
+	if freeHits.Load() != 4 || paidHits.Load() != 1 {
+		t.Fatalf("expected 4 parallel free attempts + 1 paid fallback hit, got free=%d paid=%d", freeHits.Load(), paidHits.Load())
 	}
 }

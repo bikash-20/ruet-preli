@@ -100,16 +100,15 @@ Grader / Client
    Rules are compiled **only** on `SESSION_START` and `RULES_UPDATE`. Every money event runs pure compiled Go ASTs in `< 1 ms`, guaranteeing sub-second tail latency under 30-request rush-hour bursts and **100% immunity to prompt-injection attacks** inside free-text Bangla/Banglish/English `memo` fields (Problem Statement §7.4).
 2. **Deterministic Go parser as primary:**
    Rule Language §1.7 pins the risk desk's spoken conventions tightly. Compiling standard phrasings deterministically delivers `< 0.5 ms` latency, zero API cost, and guaranteed determinism.
-3. **Multi-provider LLM fallback chain (`OpenRouter Free-First → Paid Cascade → OpenAI → Anthropic Claude → Google Gemini`):**
-   Hidden evaluation nights can rephrase rules freely in natural English. If the deterministic parser encounters an unseen creative phrasing or an ambiguous clause, the compiler automatically cascades across **6 live OpenRouter models** (all verified live on `https://openrouter.ai/api/v1/models` with native `response_format`, `temperature: 0`, and `2.2 s` per-hop failover inside a `6.5 s` compile cap):
-   - **Tier 1 — Free Models (\$0 with `OPENROUTER_API_KEY`):**
-     1. `nvidia/nemotron-3.5-super-vl:free` (NVIDIA Nemotron Super, native JSON)
-     2. `google/gemma-4-26b-a4b-it:free` (Google Gemma 4 fast MoE, native JSON)
-     3. `openrouter/free` (OpenRouter healthy free auto-router)
-   - **Tier 2 — Paid Cross-Lab Backups (only invoked if all free models rate-limit/fail):**
-     4. `anthropic/claude-haiku-4.5` (Anthropic)
-     5. `openai/gpt-4.1-mini` (OpenAI)
-     6. `google/gemini-2.5-flash-lite` (Google)
+3. **Multi-provider LLM fallback chain (`OpenRouter Parallel Free-Tier Race → Paid Backups → Direct Providers`):**
+   Hidden evaluation nights can rephrase rules freely in natural English. If the deterministic parser encounters an unseen creative phrasing or an ambiguous clause, the compiler runs a two-tier OpenRouter fallback (all verified live on `https://openrouter.ai/api/v1/models` with `max_tokens: 240`, native JSON mode, and a `6.5 s` compile cap):
+   - **Tier 1 — Parallel Hedged Free Models (\$0 with `OPENROUTER_API_KEY`, raced concurrently; first strictly valid AST wins immediately):**
+     - `nvidia/nemotron-3.5-super-vl:free`
+     - `meta/muse-ember-1.1:free`
+     - `recursive/flint-v1.1:free`
+     - `openrouter/free`
+   - **Tier 2 — Paid Ultra-Low-Cost Cross-Lab Backups (only invoked if all free models rate-limit/timeout):**
+     - `google/gemini-2.5-flash-lite` → `openai/gpt-4.1-nano` → `anthropic/claude-haiku-4.5`
    If direct keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) are also set, they follow automatically after the OpenRouter cascade.
    Every LLM output passes a **strict RL §1.1–§1.5 AST schema validator** (with balanced JSON extraction for free models), is cross-checked against the deterministic RL §1.7 outcome extractor (`decision`, `reason`, `freeze`, `stop`), and is **cached by SHA-256 of `rule.text`** so repeated texts compile in microseconds with 100% determinism.
 4. **In-memory per-session state (zero database):**
@@ -176,7 +175,7 @@ Optional environment variables for the multi-provider LLM fallback chain (only n
 | Variable | Purpose | Default Model(s) |
 |---|---|---|
 | `COMPILER_MODE` | `hybrid` (deterministic primary + LLM fallback), `llm_first`, or `deterministic` | `hybrid` |
-| `OPENROUTER_API_KEY` | Single key enables the **Free-first → Paid 6-model OpenRouter cascade** | `nvidia/nemotron-3.5-super-vl:free` → `google/gemma-4-26b-a4b-it:free` → `openrouter/free` → `anthropic/claude-haiku-4.5` → `openai/gpt-4.1-mini` → `google/gemini-2.5-flash-lite` |
+| `OPENROUTER_API_KEY` | Single key enables **4 parallel free models → 3 paid backups** | Free race (`nemotron-3.5-super-vl:free`, `muse-ember-1.1:free`, `flint-v1.1:free`, `openrouter/free`) → Paid (`gemini-2.5-flash-lite`, `gpt-4.1-nano`, `claude-haiku-4.5`) |
 | `OPENROUTER_MODELS` | Optional comma-separated override for the OpenRouter cascade | *(defaults above)* |
 | `OPENAI_API_KEY` | Optional direct fallback provider (OpenAI) | `gpt-4.1-mini` |
 | `ANTHROPIC_API_KEY` | Optional direct fallback provider (Anthropic Claude) | `claude-haiku-4-5` |

@@ -23,21 +23,23 @@ type Compiler struct {
 // DefaultOpenRouterModels is the verified live Free-first -> Paid-backup
 // OpenRouter fallback cascade (verified against https://openrouter.ai/api/v1/models):
 //
-//	Tier 1 (Free, $0 with OPENROUTER_API_KEY):
-//	  1. nvidia/nemotron-3.5-super-vl:free  (NVIDIA Nemotron, native JSON)
-//	  2. google/gemma-4-26b-a4b-it:free     (Google Gemma 4 fast MoE, native JSON)
-//	  3. openrouter/free                    (OpenRouter healthy free auto-router)
-//	Tier 2 (Paid reliable cross-lab backups if all free tiers are rate-limited):
-//	  4. anthropic/claude-haiku-4.5         (Anthropic)
-//	  5. openai/gpt-4.1-mini                (OpenAI)
-//	  6. google/gemini-2.5-flash-lite       (Google)
+//	Tier 1 (Free models — raced IN PARALLEL; first valid AST wins at $0 cost):
+//	  - nvidia/nemotron-3.5-super-vl:free
+//	  - meta/muse-ember-1.1:free
+//	  - recursive/flint-v1.1:free
+//	  - openrouter/free
+//	Tier 2 (Paid ultra-low-cost backups — only called if all free models fail):
+//	  - google/gemini-2.5-flash-lite
+//	  - openai/gpt-4.1-nano
+//	  - anthropic/claude-haiku-4.5
 var DefaultOpenRouterModels = []string{
 	"nvidia/nemotron-3.5-super-vl:free",
-	"google/gemma-4-26b-a4b-it:free",
+	"meta/muse-ember-1.1:free",
+	"recursive/flint-v1.1:free",
 	"openrouter/free",
-	"anthropic/claude-haiku-4.5",
-	"openai/gpt-4.1-mini",
 	"google/gemini-2.5-flash-lite",
+	"openai/gpt-4.1-nano",
+	"anthropic/claude-haiku-4.5",
 }
 
 // ConfigFromEnv builds a compiler configuration from environment variables:

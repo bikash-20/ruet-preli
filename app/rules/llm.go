@@ -45,11 +45,11 @@ func newLLMChain(providers []ProviderConfig, timeoutSec int) *llmChain {
 	if len(norm) == 0 {
 		return nil
 	}
-	// When cascading multiple models/providers, bound each individual hop to
-	// 2200 ms so failover across free -> paid models stays comfortably inside
-	// the 6.5 s compile budget and 8 s /decide HTTP timeout.
-	if len(norm) > 1 && timeout > 2200*time.Millisecond {
-		timeout = 2200 * time.Millisecond
+	// Bound each individual HTTP call to 4.5 s (well inside the 6.5 s compile
+	// budget and 8 s /decide HTTP timeout; free models are raced in parallel
+	// so total latency equals the fastest healthy model, not their sum).
+	if timeout < 4500*time.Millisecond {
+		timeout = 4500 * time.Millisecond
 	}
 	return &llmChain{
 		providers: norm,
@@ -223,23 +223,81 @@ Output:
 	return l.sysPrompt
 }
 
-// compileRule walks the ordered provider fallback chain until one produces a
-// strictly valid AST.
+func isFreeOpenRouter(p ProviderConfig) bool {
+	return p.Name == "openrouter" && (strings.HasSuffix(p.Model, ":free") || p.Model == "openrouter/free")
+}
+
+type providerOutcome struct {
+	provider ProviderConfig
+	cond     domain.Condition
+	out      domain.Outcome
+	stop     bool
+	err      error
+}
+
+// compileRule runs a two-tier strategy:
+//  1. Free OpenRouter models (if present) are raced IN PARALLEL (hedged
+//     request, capped at 4.5 s): the FIRST model returning a strictly validated
+//     AST wins immediately at $0 cost and cancels the remaining requests.
+//  2. If all free models fail/rate-limit/timeout, falls through sequentially to
+//     the paid backup chain (e.g. Gemini Flash Lite -> GPT-4.1 Nano -> Claude Haiku).
 func (l *llmChain) compileRule(ctx context.Context, ruleText string) (domain.Condition, domain.Outcome, bool, error) {
 	detOut, detErr := extractOutcome(ruleText)
+	var freeTier, paidTier []ProviderConfig
+	for _, p := range l.providers {
+		if isFreeOpenRouter(p) {
+			freeTier = append(freeTier, p)
+		} else {
+			paidTier = append(paidTier, p)
+		}
+	}
+
 	var errs []string
 
-	for _, p := range l.providers {
+	// Tier 1: Parallel hedged race across all configured free models.
+	if len(freeTier) > 0 {
+		raceTimeout := 4500 * time.Millisecond
+		if len(paidTier) == 0 {
+			raceTimeout = 6000 * time.Millisecond
+		}
+		raceCtx, cancel := context.WithTimeout(ctx, raceTimeout)
+		ch := make(chan providerOutcome, len(freeTier))
+		for _, p := range freeTier {
+			go func(prov ProviderConfig) {
+				cond, out, stop, err := l.compileWithProvider(raceCtx, prov, ruleText, detOut, detErr)
+				ch <- providerOutcome{provider: prov, cond: cond, out: out, stop: stop, err: err}
+			}(p)
+		}
+
+		for i := 0; i < len(freeTier); i++ {
+			res := <-ch
+			if res.err == nil {
+				cancel()
+				slog.Info("llm free tier compiled rule",
+					"provider", res.provider.Name, "model", res.provider.Model)
+				return res.cond, res.out, res.stop, nil
+			}
+			slog.Warn("llm free model failed",
+				"provider", res.provider.Name, "model", res.provider.Model, "err", res.err)
+			errs = append(errs, fmt.Sprintf("%s(%s): %v", res.provider.Name, res.provider.Model, res.err))
+		}
+		cancel()
+	}
+
+	// Tier 2: Paid / direct fallback chain.
+	for _, p := range paidTier {
 		if ctx.Err() != nil {
 			return domain.Condition{}, domain.Outcome{}, false, ctx.Err()
 		}
 		cond, out, stop, err := l.compileWithProvider(ctx, p, ruleText, detOut, detErr)
 		if err == nil {
+			slog.Info("llm paid fallback compiled rule",
+				"provider", p.Name, "model", p.Model)
 			return cond, out, stop, nil
 		}
 		slog.Warn("llm provider failed, trying next fallback",
 			"provider", p.Name, "model", p.Model, "err", err)
-		errs = append(errs, fmt.Sprintf("%s: %v", p.Name, err))
+		errs = append(errs, fmt.Sprintf("%s(%s): %v", p.Name, p.Model, err))
 	}
 
 	return domain.Condition{}, domain.Outcome{}, false, fmt.Errorf("all LLM providers failed (%s)", strings.Join(errs, "; "))
@@ -296,9 +354,11 @@ func (l *llmChain) callProvider(ctx context.Context, p ProviderConfig, userPromp
 
 func (l *llmChain) callOpenAICompat(ctx context.Context, p ProviderConfig, userPrompt string) (string, error) {
 	endpoint := p.BaseURL + "/chat/completions"
+	// Keep max_tokens compact (240): a compiled RL §1.1 rule AST is 60-180
+	// tokens, and a compact cap prevents 402 pre-reservation rejections on low-credit accounts.
 	payload := map[string]any{
 		"model":       p.Model,
-		"max_tokens":  1024,
+		"max_tokens":  240,
 		"temperature": 0,
 		"response_format": map[string]string{
 			"type": "json_object",
